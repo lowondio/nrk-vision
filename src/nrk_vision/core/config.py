@@ -98,6 +98,54 @@ class PreprocessConfig(BaseModel):
     tensor_width: int = Field(default=640, gt=0)
     tensor_height: int = Field(default=512, gt=0)
 
+    # AGC fire detection and contrast clamping
+    fire_pixel_threshold: int = Field(default=245, ge=0, le=255)
+    fire_area_ratio_threshold: float = Field(default=0.005, ge=0.0, le=1.0)
+    agc_clamp_min: int = Field(default=20, ge=0, le=255)
+    agc_clamp_max: int = Field(default=220, ge=0, le=255)
+
+    # Frame stabilization & hurricane / critical shake detection
+    stabilization_shift_px_threshold: float = Field(default=1.5, ge=0.0)
+    max_stabilization_shift_px: float = Field(default=25.0, gt=0.0)
+    critical_shake_px_threshold: float = Field(default=18.0, gt=0.0)
+    phase_corr_min_response: float = Field(default=0.1, ge=0.0, le=1.0)
+
+    # Weather classifier thresholds and hysteresis
+    weather_hysteresis_frames: int = Field(default=3, ge=1)
+    high_wind_shift_px_min: float = Field(default=4.0, gt=0.0)
+    dirty_lens_laplacian_max: float = Field(default=15.0, ge=0.0)
+    dirty_lens_static_spot_ratio_min: float = Field(default=0.02, ge=0.0, le=1.0)
+    dirty_lens_static_spot_frames: int = Field(default=8, ge=1)
+    dirty_lens_spot_dark_threshold: int = Field(default=25, ge=0, le=255)
+    dirty_lens_spot_diff_max: float = Field(default=3.0, ge=0.0)
+    heat_thermal_std_max: float = Field(default=12.0, ge=0.0)
+    heat_thermal_range_max: float = Field(default=45.0, ge=0.0)
+    heat_ambient_temp_c_min: float = 30.0
+    precip_noise_ratio_min: float = Field(default=0.015, ge=0.0, le=1.0)
+    precip_high_freq_diff_threshold: float = Field(default=20.0, ge=0.0)
+    low_vis_contrast_max: float = Field(default=18.0, ge=0.0)
+    low_vis_rgb_edge_density_max: float = Field(default=0.015, ge=0.0, le=1.0)
+    low_vis_humidity_pct_min: float = Field(default=90.0, ge=0.0, le=100.0)
+
+    # MOG2 motion gate, selective freeze, and background anomaly map
+    mog2_detect_shadows: bool = False
+    mog2_learning_rate: float = Field(default=0.02, ge=0.0, le=1.0)
+    mog2_freeze_dilate_px: int = Field(default=4, ge=0)
+    bg_anomaly_alpha: float = Field(default=0.02, gt=0.0, le=1.0)
+    bg_anomaly_hot_threshold: float = Field(default=180.0, ge=0.0, le=255.0)
+    static_mask_polygons: tuple[tuple[tuple[int, int], ...], ...] = ()
+
+    # Geometry & tensor formatting
+    calibration_path: str | None = None
+    roi_velocity_lead_sec: float = Field(default=0.05, ge=0.0)
+    tensor_channels: Literal[1, 3] = 1
+
+    @model_validator(mode="after")
+    def _validate_preprocess_bounds(self) -> PreprocessConfig:
+        if self.agc_clamp_max <= self.agc_clamp_min:
+            raise ValueError("agc_clamp_max must be strictly greater than agc_clamp_min.")
+        return self
+
 
 class DetectionConfig(BaseModel):
     """Stage 3 thermal/RGB detector configuration."""

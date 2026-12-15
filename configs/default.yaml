@@ -41,6 +41,38 @@ preprocess:
   mog2_min_motion_area_px: 36
   tensor_width: 640
   tensor_height: 512
+  fire_pixel_threshold: 245
+  fire_area_ratio_threshold: 0.005
+  agc_clamp_min: 20
+  agc_clamp_max: 220
+  stabilization_shift_px_threshold: 1.5
+  max_stabilization_shift_px: 25.0
+  critical_shake_px_threshold: 18.0
+  phase_corr_min_response: 0.1
+  weather_hysteresis_frames: 3
+  high_wind_shift_px_min: 4.0
+  dirty_lens_laplacian_max: 15.0
+  dirty_lens_static_spot_ratio_min: 0.02
+  dirty_lens_static_spot_frames: 8
+  dirty_lens_spot_dark_threshold: 25
+  dirty_lens_spot_diff_max: 3.0
+  heat_thermal_std_max: 12.0
+  heat_thermal_range_max: 45.0
+  heat_ambient_temp_c_min: 30.0
+  precip_noise_ratio_min: 0.015
+  precip_high_freq_diff_threshold: 20.0
+  low_vis_contrast_max: 18.0
+  low_vis_rgb_edge_density_max: 0.015
+  low_vis_humidity_pct_min: 90.0
+  mog2_detect_shadows: false
+  mog2_learning_rate: 0.02
+  mog2_freeze_dilate_px: 4
+  bg_anomaly_alpha: 0.02
+  bg_anomaly_hot_threshold: 180.0
+  static_mask_polygons: []
+  calibration_path: null
+  roi_velocity_lead_sec: 0.05
+  tensor_channels: 1
 
 detection:
   thermal_model_path: "models/thermal_yolo.engine"
