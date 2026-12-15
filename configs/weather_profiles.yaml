@@ -1,0 +1,60 @@
+weather_profiles:
+  NORMAL:
+    thermal_weight: 0.70
+    rgb_weight: 0.30
+    t1_offset: 0.0
+    t2_offset: 0.0
+    confirm_frames_multiplier: 1.0
+    require_rgb_for_l2: false
+    enable_stabilization: false
+    weather_flag: null
+
+  LOW_VISIBILITY:
+    thermal_weight: 0.90
+    rgb_weight: 0.10
+    t1_offset: 0.05
+    t2_offset: 0.05
+    confirm_frames_multiplier: 1.4
+    require_rgb_for_l2: false
+    enable_stabilization: false
+    weather_flag: "reduced_range"
+
+  PRECIPITATION:
+    thermal_weight: 0.75
+    rgb_weight: 0.25
+    t1_offset: 0.05
+    t2_offset: 0.08
+    confirm_frames_multiplier: 1.6
+    require_rgb_for_l2: false
+    enable_stabilization: false
+    weather_flag: "precipitation_noise"
+
+  HIGH_WIND:
+    thermal_weight: 0.75
+    rgb_weight: 0.25
+    t1_offset: 0.05
+    t2_offset: 0.05
+    confirm_frames_multiplier: 1.5
+    require_rgb_for_l2: false
+    enable_stabilization: true
+    weather_flag: "camera_shake"
+
+  HEAT:
+    thermal_weight: 0.45
+    rgb_weight: 0.55
+    t1_offset: 0.05
+    t2_offset: 0.10
+    confirm_frames_multiplier: 1.2
+    require_rgb_for_l2: true
+    enable_stabilization: false
+    weather_flag: "low_contrast"
+
+  DIRTY_LENS:
+    thermal_weight: 0.60
+    rgb_weight: 0.40
+    t1_offset: 0.08
+    t2_offset: 0.10
+    confirm_frames_multiplier: 1.5
+    require_rgb_for_l2: false
+    enable_stabilization: false
+    weather_flag: "lens_maintenance_needed"

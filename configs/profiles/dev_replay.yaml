@@ -1,0 +1,21 @@
+profile: "dev_replay"
+
+capture:
+  fps: 30.0
+  rgb_enabled: true
+  replay:
+    mode: "deterministic"
+    thermal_source: "data/sample/thermal"
+    rgb_source: "data/sample/rgb"
+    loop: false
+    nuc_freeze_ranges:
+      - [40, 48]
+
+detection:
+  thermal_model_path: "models/thermal_yolo.onnx"
+  rgb_model_path: "models/rgb_yolo.onnx"
+  device: "cpu"
+  precision: "fp32"
+
+decision:
+  storage_dir: "outputs/dev_alerts"

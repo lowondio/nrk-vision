@@ -1,0 +1,29 @@
+profile: "jetson_prod"
+
+capture:
+  fps: 60.0
+  rgb_enabled: true
+  nuc_freeze_max_sec: 2.0
+  stream_frozen_timeout_sec: 4.0
+
+queues:
+  maxsize: 2
+  capture_to_preprocess: 2
+  preprocess_to_detection: 1
+  detection_to_tracking: 2
+  tracking_to_decision: 2
+  tracking_to_preprocess_feedback: 1
+
+preprocess:
+  forced_wakeup_sec: 1.5
+  rgb_sync_tolerance_ms: 60.0
+  original_buffer_frames: 180
+
+detection:
+  thermal_model_path: "/opt/nrk/models/thermal_yolo_fp16.engine"
+  rgb_model_path: "/opt/nrk/models/rgb_yolo_fp16.engine"
+  device: "cuda:0"
+  precision: "fp16"
+
+decision:
+  storage_dir: "/mnt/ssd/nrk_alerts"

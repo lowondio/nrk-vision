@@ -1,0 +1,74 @@
+version: "1.0"
+profile: "default"
+
+capture:
+  fps: 30.0
+  thermal_width: 640
+  thermal_height: 512
+  thermal_fov_h_deg: 46.2
+  thermal_fov_v_deg: 37.7
+  rgb_fov_h_deg: 86.0
+  rgb_enabled: true
+  nuc_freeze_max_sec: 2.0
+  stream_frozen_timeout_sec: 5.0
+  reconnect_base_delay_sec: 0.5
+  reconnect_max_delay_sec: 10.0
+  replay:
+    mode: "deterministic"
+    thermal_source: null
+    rgb_source: null
+    loop: false
+    start_mono_ts: 0.0
+    start_wall_ts: 1700000000.0
+    nuc_freeze_ranges: []
+
+queues:
+  maxsize: 2
+  capture_to_preprocess: 2
+  preprocess_to_detection: 2
+  detection_to_tracking: 2
+  tracking_to_decision: 2
+  tracking_to_preprocess_feedback: 1
+
+preprocess:
+  forced_wakeup_sec: 1.8
+  rgb_sync_tolerance_ms: 65.0
+  sensor_offset_ms: 0.0
+  roi_padding_ratio: 0.30
+  original_buffer_frames: 120
+  mog2_history: 300
+  mog2_var_threshold: 16.0
+  mog2_min_motion_area_px: 36
+  tensor_width: 640
+  tensor_height: 512
+
+detection:
+  thermal_model_path: "models/thermal_yolo.engine"
+  rgb_model_path: "models/rgb_yolo.engine"
+  thermal_conf_threshold: 0.25
+  rgb_conf_threshold: 0.35
+  nms_iou_threshold: 0.45
+  rgb_periodic_check_sec: 10.0
+  rgb_roi_trigger_max_height_px: 24
+  device: "cpu"
+  precision: "fp32"
+
+tracking:
+  t1_candidate_threshold: 0.35
+  t2_verified_threshold: 0.65
+  confirm_frames_n: 5
+  lost_hold_sec: 3.0
+  nuc_hold_extra_sec: 2.0
+  close_height_px: 48
+  medium_height_px: 22
+
+decision:
+  alert_min_duration_sec: 1.5
+  track_cooldown_sec: 30.0
+  max_alerts_per_min: 6
+  escalation_interval_sec: 15.0
+  escalation_max_retries: 3
+  group_urgent_min_size: 2
+  storage_dir: "outputs/alerts"
+  clip_pre_event_sec: 3.0
+  clip_post_event_sec: 5.0
