@@ -58,3 +58,41 @@ class DetectionSource(str, Enum):
     THERMAL = "THERMAL"
     RGB = "RGB"
     FUSED = "FUSED"
+
+
+class DaylightPhase(str, Enum):
+    """Illumination phase determined by the Stage 1 RTC/GPS daylight controller."""
+
+    DAY = "DAY"
+    TWILIGHT = "TWILIGHT"
+    NIGHT = "NIGHT"
+
+
+class DetectionZone(str, Enum):
+    """Field-of-view zone classifying a detection/track relative to thermal overlap."""
+
+    CENTER = "CENTER"
+    FLANK = "FLANK"
+
+
+class CoordSpace(str, Enum):
+    """Pixel coordinate frame of a bounding box."""
+
+    THERMAL = "THERMAL"
+    RGB_4K = "RGB_4K"
+
+
+class TilingMode(str, Enum):
+    """Configurable full-frame 4K RGB tiling strategy."""
+
+    TWO_TILES_640 = "2_tiles_640"
+    GRID_4 = "grid_4"
+    GRID_8 = "grid_8"
+    NATIVE_ZOOM = "native_zoom"
+
+
+class TileMergeMethod(str, Enum):
+    """Duplicate suppression algorithm for overlapping RGB tile detections."""
+
+    NMS = "nms"
+    WBF = "wbf"

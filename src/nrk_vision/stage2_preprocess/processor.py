@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from nrk_vision.core.config import AppConfig, PreprocessConfig
+from nrk_vision.core.config import AppConfig, CaptureConfig, PreprocessConfig, RgbPipelineConfig
 from nrk_vision.core.contracts import (
     FrameArray,
     FramePacket,
@@ -21,6 +21,7 @@ from nrk_vision.stage2_preprocess.agc_stabilizer import AGCStabilizer, AGCStabil
 from nrk_vision.stage2_preprocess.geometry import CameraCalibration, GeometryProjector
 from nrk_vision.stage2_preprocess.motion_gate import MotionGate, MotionGateResult
 from nrk_vision.stage2_preprocess.params import Stage2Params
+from nrk_vision.stage2_preprocess.rgb_tiler import ModularRgbTiler, RgbTilerProtocol
 from nrk_vision.stage2_preprocess.ring_buffer import OriginalRingBuffer
 from nrk_vision.stage2_preprocess.weather import WeatherClassifier, WeatherMetrics
 
@@ -38,8 +39,18 @@ class Stage2Preprocessor:
         calibration: CameraCalibration | None = None,
         ring_buffer: OriginalRingBuffer | None = None,
         static_mask: NDArray[np.bool_] | FrameArray | None = None,
+        rgb_tiler: RgbTilerProtocol | None = None,
     ) -> None:
-        self._config = config.preprocess if isinstance(config, AppConfig) else config
+        if isinstance(config, AppConfig):
+            self._config = config.preprocess
+            capture_cfg = config.capture
+            rgb_cfg = config.rgb_pipeline
+        else:
+            self._config = config
+            capture_cfg = CaptureConfig()
+            rgb_cfg = RgbPipelineConfig()
+
+        self._rgb_config = rgb_cfg
         self._params = params or Stage2Params.from_config(self._config)
         if self._params.tensor_channels not in (1, 3):
             raise ValueError(
@@ -53,7 +64,10 @@ class Stage2Preprocessor:
             config=self._config,
             calibration=calibration,
             params=self._params,
+            capture_config=capture_cfg,
+            rgb_config=rgb_cfg,
         )
+        self._rgb_tiler: RgbTilerProtocol = rgb_tiler or ModularRgbTiler(rgb_cfg)
         self._agc = AGCStabilizer(params=self._params)
         self._weather = WeatherClassifier(params=self._params)
         self._motion_gate = MotionGate(
@@ -74,8 +88,13 @@ class Stage2Preprocessor:
 
     @property
     def geometry(self) -> GeometryProjector:
-        """Thermal-to-4K-RGB sparse ROI projector and sync validator."""
+        """Thermal-to-4K-RGB sparse ROI projector, inverse homography, and zone mask."""
         return self._geometry
+
+    @property
+    def rgb_tiler(self) -> RgbTilerProtocol:
+        """Modular 4K RGB tiler configured via rgb_pipeline.tiling_mode."""
+        return self._rgb_tiler
 
     @property
     def agc_stabilizer(self) -> AGCStabilizer:
@@ -133,7 +152,7 @@ class Stage2Preprocessor:
         return np.ascontiguousarray(norm)
 
     def _resolve_synced_rgb(self, packet: FramePacket) -> FrameArray | None:
-        if packet.rgb_frame is None:
+        if packet.rgb_sleeping or packet.rgb_frame is None:
             return None
         rgb_ts_raw = packet.metadata.get("rgb_mono_ts")
         if isinstance(rgb_ts_raw, (int, float)) and not isinstance(rgb_ts_raw, bool):
@@ -158,6 +177,7 @@ class Stage2Preprocessor:
     ) -> PreprocessOutput:
         """Process a Stage 1 FramePacket into a Stage 2 PreprocessOutput."""
         original_ref_id = self._ring_buffer.push(packet)
+        candidate_boxes = feedback.candidate_boxes_xyxy if feedback is not None else ()
 
         # Skip heavy preprocessing during NUC shutter pause or frozen sensor stream.
         if packet.sensor_status in (SensorStatus.NUC_FREEZE, SensorStatus.STREAM_FROZEN):
@@ -176,6 +196,10 @@ class Stage2Preprocessor:
                 rgb_frame=None,
                 roi_projector_ready=self._geometry.is_ready,
                 original_ref_id=original_ref_id,
+                daylight_phase=packet.daylight_phase,
+                rgb_sleeping=packet.rgb_sleeping,
+                fire_detected=False,
+                candidate_boxes_xyxy=candidate_boxes,
             )
 
         synced_rgb = self._resolve_synced_rgb(packet)
@@ -208,6 +232,10 @@ class Stage2Preprocessor:
                 rgb_frame=synced_rgb,
                 roi_projector_ready=self._geometry.is_ready,
                 original_ref_id=original_ref_id,
+                daylight_phase=packet.daylight_phase,
+                rgb_sleeping=packet.rgb_sleeping,
+                fire_detected=agc_result.fire_detected,
+                candidate_boxes_xyxy=candidate_boxes,
             )
 
         motion_result = self._motion_gate.update(
@@ -232,4 +260,8 @@ class Stage2Preprocessor:
             rgb_frame=synced_rgb,
             roi_projector_ready=self._geometry.is_ready,
             original_ref_id=original_ref_id,
+            daylight_phase=packet.daylight_phase,
+            rgb_sleeping=packet.rgb_sleeping,
+            fire_detected=agc_result.fire_detected,
+            candidate_boxes_xyxy=candidate_boxes,
         )

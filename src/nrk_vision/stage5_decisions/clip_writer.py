@@ -73,6 +73,8 @@ def _serialize_track_event(track: TrackEvent) -> dict[str, Any]:
         "duration_sec": track.duration_sec,
         "group_size": track.group_size,
         "flags": list(track.flags),
+        "zone": track.zone.value,
+        "coord_space": track.coord_space.value,
     }
 
 

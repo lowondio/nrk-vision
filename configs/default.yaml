@@ -19,7 +19,7 @@ capture:
     rgb_source: null
     loop: false
     start_mono_ts: 0.0
-    start_wall_ts: 1700000000.0
+    start_wall_ts: 1700049600.0
     nuc_freeze_ranges: []
 
 queues:
@@ -104,3 +104,46 @@ decision:
   storage_dir: "outputs/alerts"
   clip_pre_event_sec: 3.0
   clip_post_event_sec: 5.0
+
+rgb_pipeline:
+  tiling_mode: "2_tiles_640"
+  tile_size_px: 640
+  tile_overlap_px: 142
+  merge_method: "nms"
+  merge_iou_threshold: 0.50
+  flanks_enabled: true
+  flank_score_weight: 0.75
+  center_zone_x_bounds_norm: null
+  center_zone_polygon_norm: []
+  center_overlap_threshold: 0.35
+  flank_lost_hold_sec: 4.0
+  flank_candidate_max_lost_sec: 2.0
+  flank_handover_azimuth_deg: 5.0
+  flank_handover_window_sec: 5.0
+  periodic_scan_sec: 10.0
+  heat_scan_interval_sec: 1.0
+  burst_fps: 2.5
+  burst_confirm_frames: 5
+  burst_max_targets: 4
+  burst_roi_padding_ratio: 0.35
+  mode1_roi_window_px: 640
+  mode1_bg_anomaly_threshold: 0.50
+  mode1_use_native_square_window: true
+  rgb_width: 3840
+  rgb_height: 2160
+  rgb_model_imgsz: 640
+  flank_close_height_px: null
+  flank_medium_height_px: null
+  illumination:
+    enabled: true
+    mode: "auto"
+    utc_offset_hours: 0.0
+    day_start_hour: 6.5
+    day_end_hour: 19.5
+    twilight_margin_hours: 1.0
+    latitude_deg: null
+    longitude_deg: null
+    twilight_sun_elevation_deg: -6.0
+    day_sun_elevation_deg: 0.0
+    sleep_rgb_at_night: true
+    brightness_hook_enabled: false

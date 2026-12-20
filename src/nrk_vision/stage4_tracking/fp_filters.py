@@ -10,7 +10,7 @@ import numpy as np
 
 from nrk_vision.core.config import AppConfig
 from nrk_vision.core.contracts import AnomalyMap, BBoxXYXY
-from nrk_vision.core.enums import DistanceSector, WeatherMode
+from nrk_vision.core.enums import CoordSpace, DistanceSector, WeatherMode
 from nrk_vision.stage4_tracking.fusion import resolve_weather_profile
 
 
@@ -242,12 +242,19 @@ class FalsePositiveFilter:
         has_rgb_confirmation: bool,
         bg_anomaly_map: AnomalyMap | None = None,
         shape_confirmed: bool = False,
+        *,
+        coord_space: CoordSpace = CoordSpace.THERMAL,
+        required_confirm_override: int | None = None,
     ) -> FPAssessment:
         """Run full FP filtering cascade for a tracked target."""
-        required_n = self.required_confirm_frames(
-            weather_mode=weather_mode,
-            distance_sector=distance_sector,
-            speed_px_per_sec=speed_px_per_sec,
+        required_n = (
+            max(1, required_confirm_override)
+            if required_confirm_override is not None
+            else self.required_confirm_frames(
+                weather_mode=weather_mode,
+                distance_sector=distance_sector,
+                speed_px_per_sec=speed_px_per_sec,
+            )
         )
 
         passed = True
@@ -274,7 +281,7 @@ class FalsePositiveFilter:
             score_multiplier *= self._params.artifact_score_penalty
             flags.append("oscillatory_motion")
 
-        if bg_anomaly_map is not None:
+        if coord_space is CoordSpace.THERMAL and bg_anomaly_map is not None:
             anomaly_val = self.compute_bg_anomaly_score(bbox_xyxy, bg_anomaly_map)
             if anomaly_val >= self._params.bg_anomaly_threshold:
                 if has_rgb_confirmation:

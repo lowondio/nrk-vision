@@ -13,9 +13,10 @@ import numpy as np
 
 from nrk_vision.core.config import AppConfig, CaptureConfig
 from nrk_vision.core.contracts import FrameArray, FramePacket
-from nrk_vision.core.enums import SensorStatus
+from nrk_vision.core.enums import DaylightPhase, SensorStatus
 from nrk_vision.core.queues import DropOldestQueue
 from nrk_vision.stage1_capture.base import BaseFrameSource
+from nrk_vision.stage1_capture.daylight import DaylightController
 
 logger = logging.getLogger(__name__)
 
@@ -129,14 +130,22 @@ class ReplayFrameSource(BaseFrameSource):
       and pushing into a ``DropOldestQueue[FramePacket]``.
     """
 
-    def __init__(self, config: CaptureConfig) -> None:
+    def __init__(
+        self,
+        config: CaptureConfig,
+        *,
+        daylight_controller: DaylightController | None = None,
+    ) -> None:
         self._config = config
         self._replay_cfg = config.replay
         self._fps = config.fps
         self._frame_period = 1.0 / self._fps
+        self._daylight_controller = daylight_controller
 
         self._thermal_reader: _MediaReader | None = None
         self._rgb_reader: _MediaReader | None = None
+        self._rgb_source_path: Path | None = None
+        self._rgb_asleep = False
         self._opened = False
         self._frame_id = 0
         self._last_thermal_frame: FrameArray | None = None
@@ -145,9 +154,15 @@ class ReplayFrameSource(BaseFrameSource):
         self._worker_thread: threading.Thread | None = None
 
     @classmethod
-    def from_app_config(cls, config: AppConfig) -> ReplayFrameSource:
+    def from_app_config(
+        cls,
+        config: AppConfig,
+        *,
+        daylight_controller: DaylightController | None = None,
+    ) -> ReplayFrameSource:
         """Construct a ReplayFrameSource directly from root AppConfig."""
-        return cls(config.capture)
+        ctrl = daylight_controller or DaylightController(config.rgb_pipeline.illumination)
+        return cls(config.capture, daylight_controller=ctrl)
 
     @property
     def mode(self) -> str:
@@ -156,6 +171,23 @@ class ReplayFrameSource(BaseFrameSource):
     @property
     def is_running(self) -> bool:
         return self._worker_thread is not None and self._worker_thread.is_alive()
+
+    @property
+    def is_rgb_asleep(self) -> bool:
+        """True when the daylight controller has suspended the RGB stream at night."""
+        return self._rgb_asleep
+
+    def _open_rgb_reader(self) -> None:
+        if self._rgb_source_path is None or self._rgb_reader is not None:
+            return
+        reader = _MediaReader(self._rgb_source_path, imread_flags=cv2.IMREAD_COLOR)
+        reader.open()
+        self._rgb_reader = reader
+
+    def _close_rgb_reader(self) -> None:
+        if self._rgb_reader is not None:
+            self._rgb_reader.close()
+            self._rgb_reader = None
 
     def open(self) -> None:
         if self._opened:
@@ -169,11 +201,12 @@ class ReplayFrameSource(BaseFrameSource):
         self._thermal_reader = _MediaReader(thermal_path, imread_flags=cv2.IMREAD_UNCHANGED)
         self._thermal_reader.open()
 
+        self._rgb_asleep = False
         if self._config.rgb_enabled and self._replay_cfg.rgb_source:
-            rgb_path = Path(self._replay_cfg.rgb_source)
-            self._rgb_reader = _MediaReader(rgb_path, imread_flags=cv2.IMREAD_COLOR)
-            self._rgb_reader.open()
+            self._rgb_source_path = Path(self._replay_cfg.rgb_source)
+            self._open_rgb_reader()
         else:
+            self._rgb_source_path = None
             self._rgb_reader = None
 
         self._frame_id = 0
@@ -192,7 +225,11 @@ class ReplayFrameSource(BaseFrameSource):
             start <= frame_id <= end for start, end in self._replay_cfg.nuc_freeze_ranges
         )
 
-    def _next_raw_frames(self) -> tuple[FrameArray, FrameArray | None] | None:
+    def _next_raw_frames(
+        self,
+        *,
+        sleep_rgb: bool = False,
+    ) -> tuple[FrameArray, FrameArray | None] | None:
         assert self._thermal_reader is not None
         thermal = self._thermal_reader.read()
         if thermal is None:
@@ -204,6 +241,25 @@ class ReplayFrameSource(BaseFrameSource):
             thermal = self._thermal_reader.read()
             if thermal is None:
                 return None
+
+        if sleep_rgb:
+            if not self._rgb_asleep:
+                self._close_rgb_reader()
+                self._rgb_asleep = True
+                logger.info(
+                    "RGB stream put to sleep for night phase (USB bus released)",
+                    extra={"frame_id": self._frame_id},
+                )
+            return thermal, None
+
+        if self._rgb_asleep:
+            self._rgb_asleep = False
+            if self._config.rgb_enabled and self._rgb_source_path is not None:
+                self._open_rgb_reader()
+                logger.info(
+                    "RGB stream resumed at dawn/day phase",
+                    extra={"frame_id": self._frame_id},
+                )
 
         rgb: FrameArray | None = None
         if self._rgb_reader is not None:
@@ -219,14 +275,7 @@ class ReplayFrameSource(BaseFrameSource):
         if not self._opened:
             raise RuntimeError("ReplayFrameSource must be opened before calling read().")
 
-        raw = self._next_raw_frames()
-        if raw is None:
-            return None
-
-        thermal_frame, rgb_frame = raw
         frame_id = self._frame_id
-        self._frame_id += 1
-
         if self._replay_cfg.mode == "deterministic":
             offset = frame_id * self._frame_period
             mono_ts = self._replay_cfg.start_mono_ts + offset
@@ -234,6 +283,22 @@ class ReplayFrameSource(BaseFrameSource):
         else:
             mono_ts = time.monotonic()
             wall_ts = time.time()
+
+        daylight_phase = DaylightPhase.DAY
+        rgb_sleeping = False
+        solar_elev: float | None = None
+        if self._daylight_controller is not None:
+            decision = self._daylight_controller.evaluate(wall_ts, frame_id=frame_id)
+            daylight_phase = decision.phase
+            rgb_sleeping = decision.rgb_should_sleep
+            solar_elev = decision.solar_elevation_deg
+
+        raw = self._next_raw_frames(sleep_rgb=rgb_sleeping)
+        if raw is None:
+            return None
+
+        self._frame_id += 1
+        thermal_frame, rgb_frame = raw
 
         nuc_injected = self._is_nuc_freeze(frame_id)
         if nuc_injected:
@@ -249,11 +314,15 @@ class ReplayFrameSource(BaseFrameSource):
             emitted_thermal = thermal_frame
             self._last_thermal_frame = thermal_frame
 
-        metadata = {
+        metadata: dict[str, object] = {
             "source": "replay",
             "mode": self._replay_cfg.mode,
             "nuc_injected": nuc_injected,
+            "daylight_phase": daylight_phase.value,
+            "rgb_sleeping": rgb_sleeping,
         }
+        if solar_elev is not None:
+            metadata["solar_elevation_deg"] = solar_elev
 
         return FramePacket(
             frame_id=frame_id,
@@ -263,6 +332,8 @@ class ReplayFrameSource(BaseFrameSource):
             rgb_frame=rgb_frame,
             sensor_status=sensor_status,
             metadata=metadata,
+            daylight_phase=daylight_phase,
+            rgb_sleeping=rgb_sleeping,
         )
 
     def start(self, out_queue: DropOldestQueue[FramePacket]) -> None:

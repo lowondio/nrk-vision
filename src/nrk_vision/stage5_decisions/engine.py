@@ -14,7 +14,9 @@ from nrk_vision.core.config import AppConfig
 from nrk_vision.core.contracts import AlertPacket, FrameArray, TrackEvent
 from nrk_vision.core.enums import (
     AlertLevel,
+    CoordSpace,
     DetectionSource,
+    DetectionZone,
     DistanceSector,
     SensorStatus,
     TrackState,
@@ -104,6 +106,7 @@ class Stage5DecisionEngine:
         self._event_counter: int = 0
         self._track_cooldown_until: dict[int, float] = {}
         self._alert_timestamps: deque[float] = deque()
+        self._recent_zone_alerts: deque[tuple[float, DetectionZone, float, int]] = deque()
         self._active_escalations: dict[str, ActiveEscalation] = {}
         self._active_track_events: dict[int, str] = {}
         self._alias_to_root_event: dict[str, str] = {}
@@ -166,6 +169,8 @@ class Stage5DecisionEngine:
         weather_mode: WeatherMode,
         sensor_status: SensorStatus,
         extra_flags: Sequence[str] = (),
+        *,
+        rgb_sleeping: bool = False,
     ) -> tuple[str, ...]:
         flags: list[str] = list(event.flags)
         profile = self._config.weather_profiles.get(weather_mode)
@@ -174,11 +179,17 @@ class Stage5DecisionEngine:
         elif weather_mode == WeatherMode.HEAT:
             flags.append("low_contrast")
 
-        if sensor_status == SensorStatus.DEGRADED:
+        if sensor_status == SensorStatus.DEGRADED and not rgb_sleeping:
             flags.append("sensor_degraded")
-        if event.source == DetectionSource.RGB:
+        if event.zone is DetectionZone.FLANK:
+            flags.append("rgb_only_flank")
+        elif event.source == DetectionSource.RGB:
             flags.append("rgb_only")
-        if weather_mode == WeatherMode.HEAT and event.source == DetectionSource.THERMAL:
+        if (
+            weather_mode == WeatherMode.HEAT
+            and event.source == DetectionSource.THERMAL
+            and not rgb_sleeping
+        ):
             flags.append("heat_no_rgb")
 
         flags.extend(extra_flags)
@@ -189,14 +200,16 @@ class Stage5DecisionEngine:
         event: TrackEvent,
         weather_mode: WeatherMode = WeatherMode.NORMAL,
         sensor_status: SensorStatus = SensorStatus.OK,
+        *,
+        rgb_sleeping: bool = False,
     ) -> AlertLevel:
         """Assign AlertLevel (L0-L3) to a TrackEvent according to PRD §5 rules."""
         effective_t2, require_rgb = self._effective_t2_and_rgb_rule(weather_mode)
         has_rgb = event.source in (DetectionSource.RGB, DetectionSource.FUSED)
 
-        if sensor_status == SensorStatus.DEGRADED:
+        if sensor_status == SensorStatus.DEGRADED and not rgb_sleeping:
             return AlertLevel.L1_SILENT
-        if require_rgb and not has_rgb:
+        if require_rgb and not rgb_sleeping and not has_rgb:
             return AlertLevel.L1_SILENT
         if event.state != TrackState.VERIFIED:
             return AlertLevel.L1_SILENT
@@ -207,10 +220,13 @@ class Stage5DecisionEngine:
             return AlertLevel.L0_LOG
 
         bbox_height = max(0.0, event.bbox_xyxy[3] - event.bbox_xyxy[1])
-        is_close = (
-            event.distance_sector == DistanceSector.CLOSE
-            or bbox_height >= float(self._config.tracking.close_height_px)
-        )
+        if event.coord_space is CoordSpace.RGB_4K:
+            is_close = event.distance_sector == DistanceSector.CLOSE
+        else:
+            is_close = (
+                event.distance_sector == DistanceSector.CLOSE
+                or bbox_height >= float(self._config.tracking.close_height_px)
+            )
         is_group = event.group_size >= self._config.decision.group_urgent_min_size
 
         if is_close or is_group:
@@ -220,6 +236,43 @@ class Stage5DecisionEngine:
             return AlertLevel.L2_ALERT
 
         return AlertLevel.L0_LOG
+
+    def _prune_zone_alerts(self, mono_ts: float) -> None:
+        window = self._config.rgb_pipeline.flank_handover_window_sec
+        cutoff = mono_ts - window
+        while self._recent_zone_alerts and self._recent_zone_alerts[0][0] < cutoff:
+            self._recent_zone_alerts.popleft()
+
+    def _is_cross_zone_handover_duplicate(
+        self,
+        event: TrackEvent,
+        mono_ts: float,
+        frame_id: int | None = None,
+    ) -> bool:
+        """Suppress duplicate L2/L3 alerts when a target crosses the Flank <-> Center boundary."""
+        self._prune_zone_alerts(mono_ts)
+        az_tol = self._config.rgb_pipeline.flank_handover_azimuth_deg
+        for prev_ts, prev_zone, prev_az, prev_tid in self._recent_zone_alerts:
+            if prev_zone is event.zone or prev_tid == event.track_id:
+                continue
+            if abs(event.azimuth_deg - prev_az) <= az_tol:
+                self._track_cooldown_until[event.track_id] = (
+                    mono_ts + self._config.decision.track_cooldown_sec
+                )
+                logger.info(
+                    "Transferred cooldown across %s -> %s boundary "
+                    "(prev_track_id=%d az=%.1f deg, new_track_id=%d az=%.1f deg, dt=%.2fs)",
+                    prev_zone.value,
+                    event.zone.value,
+                    prev_tid,
+                    prev_az,
+                    event.track_id,
+                    event.azimuth_deg,
+                    mono_ts - prev_ts,
+                    extra={"frame_id": frame_id},
+                )
+                return True
+        return False
 
     def _is_track_suppressed(self, track_id: int, mono_ts: float) -> bool:
         if track_id in self._active_track_events:
@@ -246,6 +299,9 @@ class Stage5DecisionEngine:
         source_frame: FrameArray | None = None,
         frame_id: int | None = None,
         auto_flush: bool = True,
+        *,
+        rgb_frame: FrameArray | None = None,
+        rgb_sleeping: bool = False,
     ) -> AlertPacket | None:
         """Classify, persist locally, enqueue if alertable, and optionally flush outbox."""
         effective_wall_ts = mono_ts if wall_ts is None else wall_ts
@@ -253,6 +309,7 @@ class Stage5DecisionEngine:
             event=event,
             weather_mode=weather_mode,
             sensor_status=sensor_status,
+            rgb_sleeping=rgb_sleeping,
         )
         is_alertable = level in (AlertLevel.L2_ALERT, AlertLevel.L3_URGENT)
 
@@ -264,6 +321,8 @@ class Stage5DecisionEngine:
                     extra={"frame_id": frame_id},
                 )
                 return None
+            if self._is_cross_zone_handover_duplicate(event, mono_ts, frame_id=frame_id):
+                return None
             if self._is_rate_limited(mono_ts):
                 logger.warning(
                     "Suppressed alert for track_id=%d due to global rate limit (%d/min)",
@@ -273,12 +332,22 @@ class Stage5DecisionEngine:
                 )
                 return None
 
+        crop_source = (
+            rgb_frame
+            if event.coord_space is CoordSpace.RGB_4K and rgb_frame is not None
+            else source_frame
+        )
         crop_image = (
-            self._clip_writer.extract_crop(source_frame, event.bbox_xyxy)
-            if source_frame is not None
+            self._clip_writer.extract_crop(crop_source, event.bbox_xyxy)
+            if crop_source is not None
             else None
         )
-        weather_flags = self._build_weather_flags(event, weather_mode, sensor_status)
+        weather_flags = self._build_weather_flags(
+            event,
+            weather_mode,
+            sensor_status,
+            rgb_sleeping=rgb_sleeping,
+        )
         event_id = self._next_event_id()
         draft_packet = AlertPacket(
             event_id=event_id,
@@ -294,7 +363,7 @@ class Stage5DecisionEngine:
         # Mandatory local persistence BEFORE any outbox enqueue or radio send attempt.
         artifacts = self._clip_writer.save_event(
             draft_packet,
-            source_frame=source_frame,
+            source_frame=crop_source,
             frame_id=frame_id,
         )
         packet = replace(
@@ -308,6 +377,9 @@ class Stage5DecisionEngine:
             return packet
 
         self._alert_timestamps.append(mono_ts)
+        self._recent_zone_alerts.append(
+            (mono_ts, event.zone, event.azimuth_deg, event.track_id)
+        )
         self._track_cooldown_until[event.track_id] = (
             mono_ts + self._config.decision.track_cooldown_sec
         )
@@ -346,6 +418,9 @@ class Stage5DecisionEngine:
         sensor_status: SensorStatus = SensorStatus.OK,
         source_frame: FrameArray | None = None,
         frame_id: int | None = None,
+        *,
+        rgb_frame: FrameArray | None = None,
+        rgb_sleeping: bool = False,
     ) -> list[AlertPacket]:
         """Process a batch of TrackEvents, advance escalations, and flush outbox."""
         emitted: list[AlertPacket] = []
@@ -359,6 +434,8 @@ class Stage5DecisionEngine:
                 source_frame=source_frame,
                 frame_id=frame_id,
                 auto_flush=False,
+                rgb_frame=rgb_frame,
+                rgb_sleeping=rgb_sleeping,
             )
             if packet is not None:
                 emitted.append(packet)

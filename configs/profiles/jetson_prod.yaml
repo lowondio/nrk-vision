@@ -27,3 +27,14 @@ detection:
 
 decision:
   storage_dir: "/mnt/ssd/nrk_alerts"
+
+rgb_pipeline:
+  tiling_mode: "2_tiles_640"
+  merge_method: "wbf"
+  heat_scan_interval_sec: 1.5
+  burst_fps: 2.5
+  flanks_enabled: true
+  illumination:
+    enabled: true
+    mode: "auto"
+    sleep_rgb_at_night: true

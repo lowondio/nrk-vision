@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from nrk_vision.core.config import AppConfig
 from nrk_vision.core.contracts import BBoxXYXY
-from nrk_vision.core.enums import DistanceSector
+from nrk_vision.core.enums import CoordSpace, DistanceSector
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +19,7 @@ class SpatialParams:
 
 
 class SpatialAnalyzer:
-    """Computes target azimuth, distance sector, and spatial group sizes."""
+    """Computes target azimuth, distance sector, and spatial group sizes across thermal & 4K RGB."""
 
     def __init__(
         self,
@@ -31,9 +31,51 @@ class SpatialAnalyzer:
         self._half_fov_tan: float = math.tan(math.radians(self._fov_h_deg * 0.5))
         self._close_height_px: float = float(config.tracking.close_height_px)
         self._medium_height_px: float = float(config.tracking.medium_height_px)
+
+        self._rgb_width: float = float(config.rgb_pipeline.rgb_width)
+        self._rgb_fov_h_deg: float = float(config.capture.rgb_fov_h_deg)
+        self._rgb_half_fov_tan: float = math.tan(math.radians(self._rgb_fov_h_deg * 0.5))
+
+        # Angular resolution ratio (pixels/rad in 4K RGB vs thermal) so distant flank
+        # targets (~46 px in 4K at 100 m) are never misclassified as CLOSE (thermal 48 px).
+        f_th = (0.5 * self._image_width) / max(self._half_fov_tan, 1e-6)
+        f_rgb = (0.5 * self._rgb_width) / max(self._rgb_half_fov_tan, 1e-6)
+        self._rgb_scale_ratio: float = max(1.0, f_rgb / max(f_th, 1e-6))
+
+        self._rgb_close_height_px: float = (
+            float(config.rgb_pipeline.flank_close_height_px)
+            if config.rgb_pipeline.flank_close_height_px is not None
+            else self._close_height_px * self._rgb_scale_ratio
+        )
+        self._rgb_medium_height_px: float = (
+            float(config.rgb_pipeline.flank_medium_height_px)
+            if config.rgb_pipeline.flank_medium_height_px is not None
+            else self._medium_height_px * self._rgb_scale_ratio
+        )
         self._params: SpatialParams = params or SpatialParams()
 
-    def compute_azimuth_deg(self, bbox_xyxy: BBoxXYXY) -> float:
+    @property
+    def rgb_scale_ratio(self) -> float:
+        """Angular pixel-density ratio of 4K RGB relative to thermal."""
+        return self._rgb_scale_ratio
+
+    @property
+    def rgb_close_height_px(self) -> float:
+        """Effective CLOSE height threshold in 4K RGB pixels."""
+        return self._rgb_close_height_px
+
+    @property
+    def rgb_medium_height_px(self) -> float:
+        """Effective MEDIUM height threshold in 4K RGB pixels."""
+        return self._rgb_medium_height_px
+
+    def compute_azimuth_deg(
+        self,
+        bbox_xyxy: BBoxXYXY,
+        *,
+        coord_space: CoordSpace = CoordSpace.THERMAL,
+        image_width: float | None = None,
+    ) -> float:
         """Compute horizontal azimuth in degrees relative to the optical axis.
 
         Negative values indicate targets to the left of center; positive values
@@ -42,24 +84,45 @@ class SpatialAnalyzer:
         """
         x1, _, x2, _ = bbox_xyxy
         cx = 0.5 * (x1 + x2)
-        half_width = 0.5 * self._image_width
+        if coord_space is CoordSpace.RGB_4K:
+            width = self._rgb_width if image_width is None else float(image_width)
+            half_tan = self._rgb_half_fov_tan
+        else:
+            width = self._image_width if image_width is None else float(image_width)
+            half_tan = self._half_fov_tan
+
+        half_width = max(0.5 * width, 1e-6)
         norm_x = (cx - half_width) / half_width
-        azimuth_rad = math.atan(norm_x * self._half_fov_tan)
+        azimuth_rad = math.atan(norm_x * half_tan)
         return math.degrees(azimuth_rad)
 
-    def estimate_distance_sector(self, bbox_xyxy: BBoxXYXY) -> DistanceSector:
+    def estimate_distance_sector(
+        self,
+        bbox_xyxy: BBoxXYXY,
+        *,
+        coord_space: CoordSpace = CoordSpace.THERMAL,
+    ) -> DistanceSector:
         """Estimate target distance sector from bounding-box pixel height."""
         _, y1, _, y2 = bbox_xyxy
         height = max(0.0, y2 - y1)
-        if height >= self._close_height_px:
+        if coord_space is CoordSpace.RGB_4K:
+            close_h = self._rgb_close_height_px
+            med_h = self._rgb_medium_height_px
+        else:
+            close_h = self._close_height_px
+            med_h = self._medium_height_px
+
+        if height >= close_h:
             return DistanceSector.CLOSE
-        if height >= self._medium_height_px:
+        if height >= med_h:
             return DistanceSector.MEDIUM
         return DistanceSector.FAR
 
     def compute_group_sizes(
         self,
         track_boxes: dict[int, BBoxXYXY],
+        *,
+        coord_space: CoordSpace = CoordSpace.THERMAL,
     ) -> dict[int, int]:
         """Cluster spatially close active tracks and return each track's group size."""
         track_ids = list(track_boxes.keys())
@@ -93,6 +156,8 @@ class SpatialAnalyzer:
 
         prox_scale = self._params.group_proximity_scale
         min_dist = self._params.group_min_distance_px
+        if coord_space is CoordSpace.RGB_4K:
+            min_dist *= self._rgb_scale_ratio
 
         for i in range(count):
             cx_i, cy_i, scale_i = centers_and_scales[i]

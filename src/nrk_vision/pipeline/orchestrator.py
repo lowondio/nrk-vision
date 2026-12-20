@@ -28,7 +28,13 @@ from nrk_vision.core.contracts import (
     TrackEvent,
     TrackFeedback,
 )
-from nrk_vision.core.enums import AlertLevel, DetectionSource, SensorStatus, WeatherMode
+from nrk_vision.core.enums import (
+    AlertLevel,
+    DaylightPhase,
+    DetectionSource,
+    SensorStatus,
+    WeatherMode,
+)
 from nrk_vision.core.queues import DropOldestQueue
 from nrk_vision.stage1_capture import BaseFrameSource, ReplayFrameSource
 from nrk_vision.stage2_preprocess import (
@@ -67,8 +73,16 @@ _QUEUE_POLL_SEC: float = 0.05
 class GeometryRoiCropperAdapter(RoiCropperProtocol):
     """Adapts Stage 2 GeometryProjector to Stage 3 RoiCropperProtocol and caches latest crop."""
 
-    def __init__(self, projector: GeometryProjector) -> None:
+    def __init__(
+        self,
+        projector: GeometryProjector,
+        *,
+        use_native_square_window: bool = True,
+        window_size: int | None = None,
+    ) -> None:
         self._projector = projector
+        self._use_native_square_window = use_native_square_window
+        self._window_size = window_size
         self._lock = threading.Lock()
         self._last_crop: FrameArray | None = None
         self._last_roi_box: tuple[int, int, int, int] | None = None
@@ -88,20 +102,35 @@ class GeometryRoiCropperAdapter(RoiCropperProtocol):
         if not self._projector.is_ready:
             return None
 
-        crop, projection = self._projector.crop_rgb_roi(
-            rgb_frame=rgb_frame,
-            thermal_bbox_xyxy=thermal_bbox_xyxy,
-            velocity_xy=velocity_xy,
-        )
-        if crop is None or not projection.is_valid:
-            return None
+        if self._use_native_square_window:
+            tile, projection = self._projector.crop_native_rgb_roi(
+                rgb_frame=rgb_frame,
+                thermal_bbox_xyxy=thermal_bbox_xyxy,
+                window_size=self._window_size,
+                velocity_xy=velocity_xy,
+                allow_pinhole_fallback=False,
+            )
+            if tile is None or not projection.is_valid:
+                return None
+            crop = tile.image
+            box_src = tile.src_box_xyxy
+        else:
+            crop_opt, projection = self._projector.crop_rgb_roi(
+                rgb_frame=rgb_frame,
+                thermal_bbox_xyxy=thermal_bbox_xyxy,
+                velocity_xy=velocity_xy,
+            )
+            if crop_opt is None or not projection.is_valid:
+                return None
+            crop = crop_opt
+            box_src = projection.bbox_xyxy
 
         rgb_h, rgb_w = rgb_frame.shape[:2]
         eps = 1e-6
-        ix1 = max(0, min(rgb_w, int(math.floor(projection.bbox_xyxy[0] + eps))))
-        iy1 = max(0, min(rgb_h, int(math.floor(projection.bbox_xyxy[1] + eps))))
-        ix2 = max(0, min(rgb_w, int(math.ceil(projection.bbox_xyxy[2] - eps))))
-        iy2 = max(0, min(rgb_h, int(math.ceil(projection.bbox_xyxy[3] - eps))))
+        ix1 = max(0, min(rgb_w, int(math.floor(box_src[0] + eps))))
+        iy1 = max(0, min(rgb_h, int(math.floor(box_src[1] + eps))))
+        ix2 = max(0, min(rgb_w, int(math.ceil(box_src[2] - eps))))
+        iy2 = max(0, min(rgb_h, int(math.ceil(box_src[3] - eps))))
         if ix2 <= ix1 or iy2 <= iy1:
             return None
 
@@ -227,6 +256,8 @@ class TelemetrySnapshot:
     outbox_counts: dict[OutboxStatus, int]
     rgb_enabled: bool
     freeze_dilate_px: int
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +290,8 @@ class _Stage2Envelope:
     freeze_boxes: tuple[BBoxXYXY, ...]
     gate_status: str
     gmc_shift: tuple[float, float] | None
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +310,8 @@ class _Stage3Envelope:
     freeze_boxes: tuple[BBoxXYXY, ...]
     gate_status: str
     is_nuc_freeze: bool = False
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +332,8 @@ class _Stage4Envelope:
     mog2_mask: FrameArray | None
     gate_status: str
     is_nuc_freeze: bool = False
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 class PipelineOrchestrator:
@@ -322,9 +359,9 @@ class PipelineOrchestrator:
         self._on_snapshot = on_snapshot
         self._max_latency_samples = max(1, max_latency_samples)
 
-        # Stage 1: Capture source
+        # Stage 1: Capture source (with RTC/GPS daylight controller wired from AppConfig)
         self._owns_source = source is None
-        self._source: BaseFrameSource = source or ReplayFrameSource(config.capture)
+        self._source: BaseFrameSource = source or ReplayFrameSource.from_app_config(config)
 
         # Stage 2: Preprocessing with explicit 32-field Stage2Params binding from AppConfig
         stage2_params = Stage2Params.from_config(config.preprocess)
@@ -334,10 +371,14 @@ class PipelineOrchestrator:
         )
 
         # Inter-stage adapters
-        self._roi_adapter = GeometryRoiCropperAdapter(self._preprocessor.geometry)
+        self._roi_adapter = GeometryRoiCropperAdapter(
+            self._preprocessor.geometry,
+            use_native_square_window=config.rgb_pipeline.mode1_use_native_square_window,
+            window_size=config.rgb_pipeline.mode1_roi_window_px,
+        )
         self._clip_provider = RingBufferClipProviderAdapter(self._preprocessor.ring_buffer)
 
-        # Stage 3: Detector service with injected Stage 2 ROI cropper adapter
+        # Stage 3: Detector service with injected Stage 2 ROI cropper, tiler, and zone mask
         self._owns_detector = detector is None
         if detector is not None:
             self._detector = detector
@@ -352,10 +393,17 @@ class PipelineOrchestrator:
                 thermal_detector=th_det,
                 rgb_detector=rg_det,
                 roi_cropper=self._roi_adapter,
+                rgb_config=config.rgb_pipeline,
+                tracking_config=config.tracking,
+                rgb_tiler=self._preprocessor.rgb_tiler,
+                zone_classifier=self._preprocessor.geometry,
             )
 
-        # Stage 4: Tracking, verification, and FP filtering
-        self._tracker: Stage4TrackerService = tracker or Stage4TrackerService(config=config)
+        # Stage 4: Dual-zone tracking, H_inf^-1 projection, verification, and FP filtering
+        self._tracker: Stage4TrackerService = tracker or Stage4TrackerService(
+            config=config,
+            rgb_to_thermal_projector=self._preprocessor.geometry,
+        )
 
         # Stage 5: Decision engine with Stage 2 original ring buffer adapter & thread-safe outbox
         self._notifier: BaseNotifier = notifier or ConsoleNotifier()
@@ -450,7 +498,12 @@ class PipelineOrchestrator:
 
         if rgb_detector is None and self._config.capture.rgb_enabled:
             if backend == "yolo":
-                rgb_detector = RgbRoiDetector(config=self._config.detection)
+                rgb_imgsz = self._config.rgb_pipeline.rgb_model_imgsz
+                rgb_detector = RgbRoiDetector(
+                    config=self._config.detection,
+                    roi_imgsz=rgb_imgsz,
+                    overview_imgsz=rgb_imgsz,
+                )
             else:
                 rgb_detector = MockDetector(
                     source=DetectionSource.RGB,
@@ -617,9 +670,15 @@ class PipelineOrchestrator:
         self,
         packet_status: SensorStatus,
         rgb_frame: FrameArray | None,
+        *,
+        daylight_phase: DaylightPhase = DaylightPhase.DAY,
+        rgb_sleeping: bool = False,
     ) -> SensorStatus:
         if packet_status != SensorStatus.OK:
             return packet_status
+        # Planned night-time RGB sleep is nominal operation, never DEGRADED.
+        if rgb_sleeping or daylight_phase is DaylightPhase.NIGHT:
+            return SensorStatus.OK
         if self._config.capture.rgb_enabled and rgb_frame is None:
             return SensorStatus.DEGRADED
         return SensorStatus.OK
@@ -642,6 +701,8 @@ class PipelineOrchestrator:
             detections=(),
             weather_mode=weather_mode,
             sensor_status=SensorStatus.NUC_FREEZE,
+            daylight_phase=packet.daylight_phase,
+            rgb_sleeping=packet.rgb_sleeping,
         )
         with self._stats_lock:
             self._nuc_freeze_frames += 1
@@ -658,6 +719,8 @@ class PipelineOrchestrator:
             freeze_boxes=freeze_boxes,
             gate_status="NUC_FREEZE",
             is_nuc_freeze=True,
+            daylight_phase=packet.daylight_phase,
+            rgb_sleeping=packet.rgb_sleeping,
         )
 
     def _execute_stage2(self, packet: FramePacket) -> _Stage2Envelope:
@@ -669,7 +732,12 @@ class PipelineOrchestrator:
         self._record_latency("stage2", (time.perf_counter() - t0) * 1000.0)
 
         self._set_last_weather_mode(pre.weather_mode)
-        effective_status = self._resolve_sensor_status(packet.sensor_status, pre.rgb_frame)
+        effective_status = self._resolve_sensor_status(
+            packet.sensor_status,
+            pre.rgb_frame,
+            daylight_phase=pre.daylight_phase,
+            rgb_sleeping=pre.rgb_sleeping,
+        )
 
         motion_res = self._preprocessor.last_motion_result
         agc_res = self._preprocessor.last_agc_result
@@ -704,6 +772,8 @@ class PipelineOrchestrator:
             freeze_boxes=freeze_boxes,
             gate_status=gate_status,
             gmc_shift=gmc_shift,
+            daylight_phase=pre.daylight_phase,
+            rgb_sleeping=pre.rgb_sleeping,
         )
 
     def _execute_stage3(self, env2: _Stage2Envelope) -> _Stage3Envelope:
@@ -734,19 +804,27 @@ class PipelineOrchestrator:
             freeze_boxes=env2.freeze_boxes,
             gate_status=env2.gate_status,
             is_nuc_freeze=False,
+            daylight_phase=env2.daylight_phase,
+            rgb_sleeping=env2.rgb_sleeping,
         )
 
     def _execute_stage4(self, env3: _Stage3Envelope) -> _Stage4Envelope:
+        rgb_shape = (
+            (int(env3.rgb_frame.shape[0]), int(env3.rgb_frame.shape[1]))
+            if env3.rgb_frame is not None
+            else None
+        )
         t0 = time.perf_counter()
         tracks, feedback = self._tracker.process(
             batch=env3.batch,
             sensor_status=env3.effective_sensor_status,
             bg_anomaly_map=env3.bg_anomaly_map,
             gmc_shift=env3.gmc_shift,
+            rgb_shape=rgb_shape,
         )
         self._record_latency("stage4", (time.perf_counter() - t0) * 1000.0)
 
-        # Publish Stage 4 -> Stage 2 feedback atomically.
+        # Publish Stage 4 -> Stage 2/3 feedback atomically.
         self._set_latest_feedback(feedback)
 
         return _Stage4Envelope(
@@ -764,14 +842,19 @@ class PipelineOrchestrator:
             mog2_mask=env3.mog2_mask,
             gate_status=env3.gate_status,
             is_nuc_freeze=env3.is_nuc_freeze,
+            daylight_phase=env3.daylight_phase,
+            rgb_sleeping=env3.rgb_sleeping,
         )
 
     def _execute_stage5(self, env4: _Stage4Envelope) -> TelemetrySnapshot:
         source_frame: FrameArray | None = env4.thermal_frame
+        rgb_source_frame: FrameArray | None = env4.rgb_frame
         if env4.original_ref_id is not None:
             buffered = self._preprocessor.ring_buffer.get(env4.original_ref_id)
             if buffered is not None:
                 source_frame = buffered.thermal_frame
+                if buffered.rgb_frame is not None:
+                    rgb_source_frame = buffered.rgb_frame
 
         # During NUC_FREEZE, keep escalation timers & outbox ticking without firing new alerts.
         events_for_stage5: tuple[TrackEvent, ...] = () if env4.is_nuc_freeze else env4.tracks
@@ -785,6 +868,8 @@ class PipelineOrchestrator:
             sensor_status=env4.effective_sensor_status,
             source_frame=None if env4.is_nuc_freeze else source_frame,
             frame_id=env4.frame_id,
+            rgb_frame=None if env4.is_nuc_freeze else rgb_source_frame,
+            rgb_sleeping=env4.rgb_sleeping,
         )
         outbox_counts = self._decision_engine.outbox.count_by_status()
         self._record_latency("stage5", (time.perf_counter() - t0) * 1000.0)
@@ -828,6 +913,8 @@ class PipelineOrchestrator:
             outbox_counts=outbox_counts,
             rgb_enabled=self._config.capture.rgb_enabled,
             freeze_dilate_px=self._config.preprocess.mog2_freeze_dilate_px,
+            daylight_phase=env4.daylight_phase,
+            rgb_sleeping=env4.rgb_sleeping,
         )
         with self._snapshot_lock:
             self._latest_snapshot = snapshot

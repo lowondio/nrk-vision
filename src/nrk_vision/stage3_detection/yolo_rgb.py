@@ -10,8 +10,8 @@ import numpy as np
 
 from nrk_vision.core.config import DetectionConfig
 from nrk_vision.core.contracts import BBoxXYXY, Detection, FrameArray, TensorArray
-from nrk_vision.core.enums import DetectionSource
-from nrk_vision.stage3_detection.base import BaseDetector
+from nrk_vision.core.enums import CoordSpace, DetectionSource, DetectionZone
+from nrk_vision.stage3_detection.base import BaseDetector, RgbTileProtocol
 from nrk_vision.stage3_detection.yolo_thermal import (
     _load_ultralytics_yolo,
     _parse_ultralytics_result,
@@ -233,6 +233,54 @@ class RgbRoiDetector(BaseDetector):
             len(crops),
             len(remapped),
             thermal_candidates_xyxy is not None,
+        )
+        return remapped
+
+    def detect_tiles(
+        self,
+        tiles: Sequence[RgbTileProtocol],
+        *,
+        rgb_shape: tuple[int, int],
+        frame_id: int | None = None,
+    ) -> list[Detection]:
+        """Run batched inference over modular RGB tiles and remap boxes back into 4K RGB space."""
+        if not tiles:
+            return []
+
+        model = self._ensure_model()
+        prepared_batch = [_prepare_rgb_input(tile.image) for tile in tiles]
+        predict_input: Any = prepared_batch[0] if len(prepared_batch) == 1 else prepared_batch
+        results = model.predict(predict_input, **self._predict_kwargs(imgsz=self._roi_imgsz))
+
+        remapped: list[Detection] = []
+        for idx, result in enumerate(results):
+            if idx >= len(tiles):
+                break
+            tile = tiles[idx]
+            local_detections = _parse_ultralytics_result(
+                result,
+                person_class_id=self._person_class_id,
+                conf_threshold=self._config.rgb_conf_threshold,
+                source=DetectionSource.RGB,
+            )
+            for det in local_detections:
+                global_box = tile.map_box_to_rgb(det.bbox_xyxy, clip_shape=rgb_shape)
+                remapped.append(
+                    Detection(
+                        bbox_xyxy=global_box,
+                        confidence=det.confidence,
+                        source=DetectionSource.RGB,
+                        class_name=det.class_name,
+                        zone=DetectionZone.CENTER,
+                        coord_space=CoordSpace.RGB_4K,
+                    )
+                )
+
+        logger.debug(
+            "RgbRoiDetector tile inference complete: frame_id=%s tiles=%d detections=%d",
+            frame_id,
+            len(tiles),
+            len(remapped),
         )
         return remapped
 

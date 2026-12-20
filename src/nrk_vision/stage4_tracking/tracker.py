@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -30,6 +31,7 @@ class TrackerParams:
     cross_channel_iou_threshold: float = 0.25
     matching_method: Literal["hungarian", "greedy"] = "hungarian"
     candidate_max_lost_sec: float = 0.5
+    lost_hold_sec_override: float | None = None
     max_predict_dt_sec: float = 0.5
     history_length: int = 30
     std_weight_position: float = 1.0 / 20.0
@@ -499,11 +501,40 @@ class BoTSortTracker:
         self,
         config: AppConfig,
         params: TrackerParams | None = None,
+        *,
+        id_allocator: Callable[[], int] | None = None,
     ) -> None:
         self._config: AppConfig = config
         self._params: TrackerParams = params or TrackerParams()
         self._tracks: dict[int, TrackRecord] = {}
         self._next_track_id: int = 1
+        self._id_allocator: Callable[[], int] | None = id_allocator
+
+    def _effective_lost_hold_sec(self) -> float:
+        if self._params.lost_hold_sec_override is not None:
+            return self._params.lost_hold_sec_override
+        return self._config.tracking.lost_hold_sec
+
+    def expire_stale_tracks(self, frame_id: int, mono_ts: float) -> list[TrackRecord]:
+        """Expire tracks whose elapsed time since last_seen_ts exceeds hold timeout.
+
+        Used by event-driven trackers (e.g. Flank RGB 2-3 FPS bursts) on intermediate
+        frames where no inference ran, avoiding false misses while still bounding lifetime.
+        """
+        base_lost_hold = self._effective_lost_hold_sec()
+        to_remove: list[tuple[int, str]] = []
+        for track in self.active_tracks:
+            elapsed = max(0.0, mono_ts - track.last_seen_ts)
+            if track.state == TrackState.CANDIDATE:
+                max_hold = min(self._params.candidate_max_lost_sec, base_lost_hold)
+            else:
+                max_hold = base_lost_hold
+            if elapsed > max_hold:
+                to_remove.append((track.track_id, f"stale_timeout_{elapsed:.2f}s"))
+
+        for track_id, reason in to_remove:
+            self.remove_track(track_id=track_id, frame_id=frame_id, reason=reason)
+        return self.active_tracks
 
     @property
     def active_tracks(self) -> list[TrackRecord]:
@@ -691,13 +722,14 @@ class BoTSortTracker:
                 0.0,
                 (mono_ts - track.lost_since_ts) - track.nuc_paused_duration_sec,
             )
+            base_lost_hold = self._effective_lost_hold_sec()
             if track.state == TrackState.CANDIDATE:
                 max_hold = min(
                     self._params.candidate_max_lost_sec,
-                    self._config.tracking.lost_hold_sec,
+                    base_lost_hold,
                 )
             else:
-                max_hold = self._config.tracking.lost_hold_sec
+                max_hold = base_lost_hold
                 if (
                     track.nuc_grace_until_ts is not None
                     and mono_ts <= track.nuc_grace_until_ts
@@ -740,8 +772,11 @@ class BoTSortTracker:
         mono_ts: float,
         frame_id: int,
     ) -> TrackRecord:
-        track_id = self._next_track_id
-        self._next_track_id += 1
+        if self._id_allocator is not None:
+            track_id = self._id_allocator()
+        else:
+            track_id = self._next_track_id
+            self._next_track_id += 1
         kf = KalmanBBoxFilter(
             initial_bbox=det.bbox_xyxy,
             std_weight_position=self._params.std_weight_position,

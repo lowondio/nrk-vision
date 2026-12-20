@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from nrk_vision.core.enums import WeatherMode
+from nrk_vision.core.enums import TileMergeMethod, TilingMode, WeatherMode
+
+logger = logging.getLogger(__name__)
 
 
 class ReplayConfig(BaseModel):
@@ -219,6 +229,100 @@ class WeatherProfileConfig(BaseModel):
     weather_flag: str | None = None
 
 
+class IlluminationConfig(BaseModel):
+    """Stage 1 Day/Twilight/Night controller settings driven by RTC/GPS wall_ts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    mode: Literal["rtc_schedule", "astronomical", "auto"] = "auto"
+    utc_offset_hours: float = Field(default=0.0, ge=-12.0, le=14.0)
+    day_start_hour: float = Field(default=6.5, ge=0.0, lt=24.0)
+    day_end_hour: float = Field(default=19.5, ge=0.0, lt=24.0)
+    twilight_margin_hours: float = Field(default=1.0, ge=0.0, le=4.0)
+    latitude_deg: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
+    twilight_sun_elevation_deg: float = Field(default=-6.0, ge=-18.0, le=10.0)
+    day_sun_elevation_deg: float = Field(default=0.0, ge=-10.0, le=20.0)
+    sleep_rgb_at_night: bool = True
+    brightness_hook_enabled: bool = False
+
+    @model_validator(mode="after")
+    def _validate_illumination_bounds(self) -> IlluminationConfig:
+        if self.day_end_hour <= self.day_start_hour:
+            raise ValueError("day_end_hour must be strictly greater than day_start_hour.")
+        if self.day_sun_elevation_deg < self.twilight_sun_elevation_deg:
+            raise ValueError(
+                "day_sun_elevation_deg must be greater than or equal to twilight_sun_elevation_deg."
+            )
+        return self
+
+
+class RgbPipelineConfig(BaseModel):
+    """Isolated configuration for RGB tiling, flank policy, 3-mode scheduling, and illumination."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Tiling strategy & tile fusion
+    tiling_mode: TilingMode = TilingMode.TWO_TILES_640
+    tile_size_px: int = Field(default=640, ge=64)
+    tile_overlap_px: int = Field(default=142, ge=0)
+    merge_method: TileMergeMethod = TileMergeMethod.NMS
+    merge_iou_threshold: float = Field(default=0.50, gt=0.0, le=1.0)
+
+    # Flank policy (46.2 deg thermal overlap vs 86 deg RGB periphery)
+    flanks_enabled: bool = True
+    flank_score_weight: float = Field(default=0.75, gt=0.0, le=1.0)
+    center_zone_x_bounds_norm: tuple[float, float] | None = None
+    center_zone_polygon_norm: tuple[tuple[float, float], ...] = ()
+    center_overlap_threshold: float = Field(default=0.35, gt=0.0, le=1.0)
+    flank_lost_hold_sec: float = Field(default=4.0, gt=0.0)
+    flank_candidate_max_lost_sec: float = Field(default=2.0, gt=0.0)
+    flank_handover_azimuth_deg: float = Field(default=5.0, gt=0.0, le=45.0)
+    flank_handover_window_sec: float = Field(default=5.0, gt=0.0)
+
+    # Timings & thresholds for the 3 RGB scenarios
+    periodic_scan_sec: float = Field(default=10.0, gt=0.0)
+    heat_scan_interval_sec: float = Field(default=1.0, gt=0.0)
+    burst_fps: float = Field(default=2.5, gt=0.0, le=30.0)
+    burst_confirm_frames: int = Field(default=5, ge=1)
+    burst_max_targets: int = Field(default=4, ge=1)
+    burst_roi_padding_ratio: float = Field(default=0.35, ge=0.0, le=1.5)
+    mode1_roi_window_px: int = Field(default=640, ge=64)
+    mode1_bg_anomaly_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    mode1_use_native_square_window: bool = True
+
+    # RGB geometry & model resolution
+    rgb_width: int = Field(default=3840, gt=1)
+    rgb_height: int = Field(default=2160, gt=1)
+    rgb_model_imgsz: int = Field(default=640, ge=64)
+    flank_close_height_px: int | None = Field(default=None, ge=1)
+    flank_medium_height_px: int | None = Field(default=None, ge=1)
+
+    # Illumination controller
+    illumination: IlluminationConfig = Field(default_factory=IlluminationConfig)
+
+    @model_validator(mode="after")
+    def _validate_rgb_pipeline(self) -> RgbPipelineConfig:
+        if self.tile_overlap_px >= self.tile_size_px:
+            raise ValueError("tile_overlap_px must be strictly less than tile_size_px.")
+        if self.center_zone_x_bounds_norm is not None:
+            x0, x1 = self.center_zone_x_bounds_norm
+            if not (0.0 <= x0 < x1 <= 1.0):
+                raise ValueError(
+                    "center_zone_x_bounds_norm must satisfy 0.0 <= x_min < x_max <= 1.0."
+                )
+        if (
+            self.flank_close_height_px is not None
+            and self.flank_medium_height_px is not None
+            and self.flank_close_height_px <= self.flank_medium_height_px
+        ):
+            raise ValueError(
+                "flank_close_height_px must be strictly greater than flank_medium_height_px."
+            )
+        return self
+
+
 class AppConfig(BaseModel):
     """Root validated application configuration."""
 
@@ -232,6 +336,7 @@ class AppConfig(BaseModel):
     detection: DetectionConfig = Field(default_factory=DetectionConfig)
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     decision: DecisionConfig = Field(default_factory=DecisionConfig)
+    rgb_pipeline: RgbPipelineConfig = Field(default_factory=RgbPipelineConfig)
     weather_profiles: dict[WeatherMode, WeatherProfileConfig] = Field(default_factory=dict)
 
 
@@ -278,3 +383,49 @@ def load_config(
         merged = _deep_merge(merged, _read_yaml(Path(profile_path)))
 
     return AppConfig.model_validate(merged)
+
+
+def save_config_snapshot(config: AppConfig, path: str | Path) -> Path:
+    """Atomically write a validated AppConfig snapshot YAML for rollback safety."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    serialized = yaml.safe_dump(config.model_dump(mode="json"), sort_keys=False)
+    tmp_path.write_text(serialized, encoding="utf-8")
+    tmp_path.replace(target)
+    return target
+
+
+def load_config_with_rollback(
+    base_path: str | Path,
+    profile_path: str | Path | None = None,
+    weather_profiles_path: str | Path | None = None,
+    *,
+    backup_path: str | Path | None = None,
+) -> tuple[AppConfig, bool]:
+    """Load AppConfig with automatic rollback to the last-known-good snapshot on error.
+
+    Returns ``(config, rolled_back)``. When loading succeeds and ``backup_path`` is
+    provided, the validated config is saved as the new last-known-good snapshot.
+    """
+    backup_file = Path(backup_path) if backup_path is not None else None
+    try:
+        cfg = load_config(
+            base_path=base_path,
+            profile_path=profile_path,
+            weather_profiles_path=weather_profiles_path,
+        )
+    except (ValidationError, yaml.YAMLError, ValueError, FileNotFoundError) as exc:
+        if backup_file is not None and backup_file.is_file():
+            logger.error(
+                "Configuration load failed (%s); rolling back to last-known-good snapshot %s",
+                exc,
+                backup_file,
+            )
+            fallback_raw = _read_yaml(backup_file)
+            return AppConfig.model_validate(fallback_raw), True
+        raise
+
+    if backup_file is not None:
+        save_config_snapshot(cfg, backup_file)
+    return cfg, False

@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nrk_vision.core.config import AppConfig, WeatherProfileConfig
-from nrk_vision.core.enums import DetectionSource, SensorStatus, TrackState, WeatherMode
+from nrk_vision.core.enums import (
+    DetectionSource,
+    DetectionZone,
+    SensorStatus,
+    TrackState,
+    WeatherMode,
+)
 
 _DEFAULT_WEATHER_PROFILES: dict[WeatherMode, WeatherProfileConfig] = {
     WeatherMode.NORMAL: WeatherProfileConfig(
@@ -138,6 +144,9 @@ class SensorFusionScorer:
         fp_score_multiplier: float = 1.0,
         fp_passed: bool = True,
         extra_flags: tuple[str, ...] = (),
+        *,
+        zone: DetectionZone = DetectionZone.CENTER,
+        rgb_sleeping: bool = False,
     ) -> FusionResult:
         """Compute integral score, verification eligibility, and diagnostic flags."""
         profile = resolve_weather_profile(self._config, weather_mode)
@@ -146,10 +155,14 @@ class SensorFusionScorer:
         flags: list[str] = []
         if profile.weather_flag is not None:
             flags.append(profile.weather_flag)
-        if sensor_status == SensorStatus.DEGRADED:
+        if sensor_status == SensorStatus.DEGRADED and not rgb_sleeping:
             flags.append("degraded_sensor")
 
-        rgb_available = rgb_conf is not None and self._config.capture.rgb_enabled
+        rgb_available = (
+            rgb_conf is not None
+            and self._config.capture.rgb_enabled
+            and not rgb_sleeping
+        )
         effective_rgb_conf = rgb_conf if rgb_available else None
 
         if thermal_conf is not None and effective_rgb_conf is not None:
@@ -165,33 +178,39 @@ class SensorFusionScorer:
                 raw_score = max(thermal_conf, effective_rgb_conf)
         elif thermal_conf is not None:
             source = DetectionSource.THERMAL
-            if profile.require_rgb_for_l2:
-                # Without RGB in HEAT (or any RGB-required profile), penalize thermal-only
-                # confidence so it stays strictly below T2 (candidate/L1 at most).
+            if profile.require_rgb_for_l2 and not rgb_sleeping:
+                # Without RGB in daytime HEAT, penalize thermal-only confidence
+                # so it stays strictly below T2 (candidate/L1 at most).
                 rgb_missing_factor = 1.0 - 0.5 * profile.rgb_weight
                 raw_score = thermal_conf * rgb_missing_factor
                 flags.append("rgb_unconfirmed")
             else:
-                # RGB is optional or unavailable (night, LOW_VISIBILITY, or rgb disabled):
-                # drop RGB weight to zero and rely directly on the thermal channel.
+                # RGB is optional or sleeping at night: rely directly on thermal channel.
                 raw_score = thermal_conf
-                if not self._config.capture.rgb_enabled:
+                if not self._config.capture.rgb_enabled or rgb_sleeping:
                     flags.append("thermal_only")
         elif effective_rgb_conf is not None:
             source = DetectionSource.RGB
-            flags.append("rgb_only")
+            if zone is DetectionZone.FLANK:
+                flags.append("rgb_only_flank")
+            else:
+                flags.append("rgb_only")
             if weather_mode == WeatherMode.LOW_VISIBILITY:
                 # In fog/smoke/haze, RGB weight is reduced substantially.
                 raw_score = effective_rgb_conf * profile.rgb_weight
             else:
                 raw_score = effective_rgb_conf
+            if zone is DetectionZone.FLANK:
+                # Apply configurable flank down-weighting k_flank in (0, 1].
+                raw_score *= self._config.rgb_pipeline.flank_score_weight
         else:
             source = DetectionSource.THERMAL
             raw_score = 0.0
 
         integral_score = _clamp01(raw_score * max(0.0, fp_score_multiplier))
 
-        rgb_requirement_met = (not profile.require_rgb_for_l2) or (effective_rgb_conf is not None)
+        require_rgb = profile.require_rgb_for_l2 and not rgb_sleeping
+        rgb_requirement_met = (not require_rgb) or (effective_rgb_conf is not None)
         if not rgb_requirement_met:
             cap = max(0.0, effective_t2 - self._params.unconfirmed_t2_margin)
             integral_score = min(integral_score, cap)

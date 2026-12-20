@@ -9,6 +9,12 @@ from nrk_vision.stage2_preprocess.geometry import (
 from nrk_vision.stage2_preprocess.motion_gate import MotionGate, MotionGateResult
 from nrk_vision.stage2_preprocess.params import Stage2Params
 from nrk_vision.stage2_preprocess.processor import Stage2Preprocessor
+from nrk_vision.stage2_preprocess.rgb_tiler import (
+    ModularRgbTiler,
+    RgbTile,
+    RgbTilerProtocol,
+    crop_native_square_window,
+)
 from nrk_vision.stage2_preprocess.ring_buffer import BufferedFrameRecord, OriginalRingBuffer
 from nrk_vision.stage2_preprocess.weather import WeatherClassifier, WeatherMetrics
 
@@ -18,12 +24,16 @@ __all__ = [
     "BufferedFrameRecord",
     "CameraCalibration",
     "GeometryProjector",
+    "ModularRgbTiler",
     "MotionGate",
     "MotionGateResult",
     "OriginalRingBuffer",
     "ROIProjectionResult",
+    "RgbTile",
+    "RgbTilerProtocol",
     "Stage2Params",
     "Stage2Preprocessor",
     "WeatherClassifier",
     "WeatherMetrics",
+    "crop_native_square_window",
 ]

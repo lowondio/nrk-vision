@@ -12,7 +12,14 @@ import cv2
 import numpy as np
 
 from nrk_vision.core.contracts import AlertPacket, FrameArray
-from nrk_vision.core.enums import AlertLevel, SensorStatus, TrackState, WeatherMode
+from nrk_vision.core.enums import (
+    AlertLevel,
+    CoordSpace,
+    DetectionZone,
+    SensorStatus,
+    TrackState,
+    WeatherMode,
+)
 from nrk_vision.pipeline.orchestrator import TelemetrySnapshot
 from nrk_vision.stage5_decisions import OutboxStatus
 
@@ -195,8 +202,10 @@ class DebugHUD:
             thermal_bgr = _to_bgr(snapshot.thermal_frame)
             fitted, scale, ox, oy = _fit_into_region(thermal_bgr, self._panel_w, body_h)
 
-            # Raw Stage 3 detections (thin cyan boxes).
+            # Raw Stage 3 detections in thermal space (thin cyan boxes).
             for det in snapshot.detections:
+                if det.coord_space is not CoordSpace.THERMAL:
+                    continue
                 x1, y1, x2, y2 = det.bbox_xyxy
                 px1 = int(round(ox + x1 * scale))
                 py1 = int(round(oy + y1 * scale))
@@ -204,8 +213,10 @@ class DebugHUD:
                 py2 = int(round(oy + y2 * scale))
                 cv2.rectangle(fitted, (px1, py1), (px2, py2), (210, 210, 70), 1)
 
-            # Stage 4 tracks with ID, state, score, azimuth, and distance sector.
+            # Stage 4 thermal-space tracks with ID, state, score, azimuth, and distance sector.
             for track in snapshot.tracks:
+                if track.coord_space is not CoordSpace.THERMAL:
+                    continue
                 x1, y1, x2, y2 = track.bbox_xyxy
                 px1 = max(0, min(self._panel_w - 1, int(round(ox + x1 * scale))))
                 py1 = max(0, min(body_h - 1, int(round(oy + y1 * scale))))
@@ -303,8 +314,45 @@ class DebugHUD:
     def _render_rgb_panel(self, snapshot: TelemetrySnapshot) -> FrameArray:
         panel = np.full((self._panel_h, self._panel_w, 3), _BG_COLOR, dtype=np.uint8)
         body_h = self._panel_h - self._header_h
+        flank_tracks = [t for t in snapshot.tracks if t.coord_space is CoordSpace.RGB_4K]
 
-        if snapshot.rgb_roi_crop is not None and snapshot.rgb_roi_crop.size > 0:
+        if snapshot.rgb_sleeping:
+            self._draw_centered_placeholder(
+                panel,
+                "RGB SLEEP (NIGHT)",
+                subtext=f"Phase={snapshot.daylight_phase.value} | USB 2.0 bus released",
+            )
+            title = f"3. RGB CHANNEL | SLEEP ({snapshot.daylight_phase.value})"
+        elif snapshot.rgb_frame is not None and snapshot.rgb_frame.size > 0 and flank_tracks:
+            rgb_bgr = _to_bgr(snapshot.rgb_frame)
+            fitted, scale, ox, oy = _fit_into_region(rgb_bgr, self._panel_w, body_h)
+            for track in flank_tracks:
+                x1, y1, x2, y2 = track.bbox_xyxy
+                px1 = max(0, min(self._panel_w - 1, int(round(ox + x1 * scale))))
+                py1 = max(0, min(body_h - 1, int(round(oy + y1 * scale))))
+                px2 = max(0, min(self._panel_w - 1, int(round(ox + x2 * scale))))
+                py2 = max(0, min(body_h - 1, int(round(oy + y2 * scale))))
+                color = _TRACK_STATE_COLORS.get(track.state, (200, 200, 200))
+                cv2.rectangle(fitted, (px1, py1), (px2, py2), color, 2)
+                zone_tag = "FLK" if track.zone is DetectionZone.FLANK else "CTR"
+                label = (
+                    f"ID{track.track_id} {zone_tag} "
+                    f"s={track.integral_score:.2f} az={track.azimuth_deg:+.1f}d"
+                )
+                cv2.putText(
+                    fitted,
+                    label,
+                    (px1 + 2, max(14, py1 - 4)),
+                    _FONT,
+                    0.38,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+            panel[self._header_h :, :] = fitted
+            rh, rw = rgb_bgr.shape[:2]
+            title = f"3. RGB 4K FLANK | {rw}x{rh} trk={len(flank_tracks)}"
+        elif snapshot.rgb_roi_crop is not None and snapshot.rgb_roi_crop.size > 0:
             crop_bgr = _to_bgr(snapshot.rgb_roi_crop)
             fitted, _, _, _ = _fit_into_region(crop_bgr, self._panel_w, body_h)
             panel[self._header_h :, :] = fitted
@@ -357,10 +405,10 @@ class DebugHUD:
         )
         cv2.putText(
             panel,
-            f"Sensor: {snapshot.sensor_status.value}",
-            (250, y),
+            f"Sensor: {snapshot.sensor_status.value} ({snapshot.daylight_phase.value})",
+            (230, y),
             _FONT,
-            0.48,
+            0.46,
             sensor_color,
             1,
             cv2.LINE_AA,

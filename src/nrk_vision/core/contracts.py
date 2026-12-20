@@ -10,7 +10,10 @@ from numpy.typing import NDArray
 
 from nrk_vision.core.enums import (
     AlertLevel,
+    CoordSpace,
+    DaylightPhase,
     DetectionSource,
+    DetectionZone,
     DistanceSector,
     SensorStatus,
     TrackState,
@@ -34,6 +37,8 @@ class FramePacket:
     rgb_frame: FrameArray | None = None
     sensor_status: SensorStatus = SensorStatus.OK
     metadata: dict[str, Any] = field(default_factory=dict)
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +54,10 @@ class PreprocessOutput:
     rgb_frame: FrameArray | None = None
     roi_projector_ready: bool = False
     original_ref_id: int | None = None
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
+    fire_detected: bool = False
+    candidate_boxes_xyxy: tuple[BBoxXYXY, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +68,8 @@ class Detection:
     confidence: float
     source: DetectionSource
     class_name: str = "person"
+    zone: DetectionZone = DetectionZone.CENTER
+    coord_space: CoordSpace = CoordSpace.THERMAL
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,14 +81,19 @@ class DetectionBatch:
     detections: tuple[Detection, ...]
     weather_mode: WeatherMode
     sensor_status: SensorStatus = SensorStatus.OK
+    rgb_ran: bool = False
+    rgb_flank_ran: bool = False
+    daylight_phase: DaylightPhase = DaylightPhase.DAY
+    rgb_sleeping: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class TrackFeedback:
-    """Feedback from Stage 4 to Stage 2 used to freeze MOG2 under active targets."""
+    """Feedback from Stage 4 to Stage 2 (MOG2 freeze) and Stage 3 (Mode 1 candidates)."""
 
     frame_id: int
     active_boxes_xyxy: tuple[BBoxXYXY, ...]
+    candidate_boxes_xyxy: tuple[BBoxXYXY, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +110,8 @@ class TrackEvent:
     duration_sec: float
     group_size: int = 1
     flags: tuple[str, ...] = ()
+    zone: DetectionZone = DetectionZone.CENTER
+    coord_space: CoordSpace = CoordSpace.THERMAL
 
 
 @dataclass(frozen=True, slots=True)

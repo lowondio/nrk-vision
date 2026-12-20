@@ -17,7 +17,9 @@ import numpy as np
 from nrk_vision.core.contracts import AlertPacket, FrameArray, TrackEvent
 from nrk_vision.core.enums import (
     AlertLevel,
+    CoordSpace,
     DetectionSource,
+    DetectionZone,
     DistanceSector,
     TrackState,
 )
@@ -76,6 +78,8 @@ def _serialize_light_payload(
             "duration_sec": track.duration_sec,
             "group_size": track.group_size,
             "flags": list(track.flags),
+            "zone": track.zone.value,
+            "coord_space": track.coord_space.value,
         }
         for track in packet.track_events
     ]
@@ -87,6 +91,7 @@ def _serialize_light_payload(
         "azimuth_deg": primary.azimuth_deg if primary is not None else None,
         "integral_score": primary.integral_score if primary is not None else None,
         "distance_sector": primary.distance_sector.value if primary is not None else None,
+        "zone": primary.zone.value if primary is not None else None,
         "group_size": primary.group_size if primary is not None else 0,
         "crop_path": crop_path,
         "weather_flags": list(packet.weather_flags),
@@ -107,6 +112,8 @@ def _deserialize_track_event(raw: dict[str, Any]) -> TrackEvent:
         duration_sec=float(raw["duration_sec"]),
         group_size=int(raw.get("group_size", 1)),
         flags=tuple(str(flag) for flag in raw.get("flags", [])),
+        zone=DetectionZone(raw.get("zone", DetectionZone.CENTER.value)),
+        coord_space=CoordSpace(raw.get("coord_space", CoordSpace.THERMAL.value)),
     )
 
 
