@@ -40,7 +40,7 @@ class Stage2Preprocessor:
         static_mask: NDArray[np.bool_] | FrameArray | None = None,
     ) -> None:
         self._config = config.preprocess if isinstance(config, AppConfig) else config
-        self._params = params or Stage2Params()
+        self._params = params or Stage2Params.from_config(self._config)
         if self._params.tensor_channels not in (1, 3):
             raise ValueError(
                 f"tensor_channels must be 1 or 3, got {self._params.tensor_channels}."

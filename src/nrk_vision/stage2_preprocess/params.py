@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from nrk_vision.core.config import PreprocessConfig
+
 
 @dataclass(frozen=True, slots=True)
 class Stage2Params:
@@ -54,3 +56,41 @@ class Stage2Params:
     calibration_path: str | None = None
     roi_velocity_lead_sec: float = 0.05
     tensor_channels: int = 1
+
+    @classmethod
+    def from_config(cls, cfg: PreprocessConfig) -> Stage2Params:
+        """Build Stage2Params by transferring all 32 supplemental fields from PreprocessConfig."""
+        return cls(
+            fire_pixel_threshold=cfg.fire_pixel_threshold,
+            fire_area_ratio_threshold=cfg.fire_area_ratio_threshold,
+            agc_clamp_min=cfg.agc_clamp_min,
+            agc_clamp_max=cfg.agc_clamp_max,
+            stabilization_shift_px_threshold=cfg.stabilization_shift_px_threshold,
+            max_stabilization_shift_px=cfg.max_stabilization_shift_px,
+            critical_shake_px_threshold=cfg.critical_shake_px_threshold,
+            phase_corr_min_response=cfg.phase_corr_min_response,
+            weather_hysteresis_frames=cfg.weather_hysteresis_frames,
+            high_wind_shift_px_min=cfg.high_wind_shift_px_min,
+            dirty_lens_laplacian_max=cfg.dirty_lens_laplacian_max,
+            dirty_lens_static_spot_ratio_min=cfg.dirty_lens_static_spot_ratio_min,
+            dirty_lens_static_spot_frames=cfg.dirty_lens_static_spot_frames,
+            dirty_lens_spot_dark_threshold=cfg.dirty_lens_spot_dark_threshold,
+            dirty_lens_spot_diff_max=cfg.dirty_lens_spot_diff_max,
+            heat_thermal_std_max=cfg.heat_thermal_std_max,
+            heat_thermal_range_max=cfg.heat_thermal_range_max,
+            heat_ambient_temp_c_min=cfg.heat_ambient_temp_c_min,
+            precip_noise_ratio_min=cfg.precip_noise_ratio_min,
+            precip_high_freq_diff_threshold=cfg.precip_high_freq_diff_threshold,
+            low_vis_contrast_max=cfg.low_vis_contrast_max,
+            low_vis_rgb_edge_density_max=cfg.low_vis_rgb_edge_density_max,
+            low_vis_humidity_pct_min=cfg.low_vis_humidity_pct_min,
+            mog2_detect_shadows=cfg.mog2_detect_shadows,
+            mog2_learning_rate=cfg.mog2_learning_rate,
+            mog2_freeze_dilate_px=cfg.mog2_freeze_dilate_px,
+            bg_anomaly_alpha=cfg.bg_anomaly_alpha,
+            bg_anomaly_hot_threshold=cfg.bg_anomaly_hot_threshold,
+            static_mask_polygons=cfg.static_mask_polygons,
+            calibration_path=cfg.calibration_path,
+            roi_velocity_lead_sec=cfg.roi_velocity_lead_sec,
+            tensor_channels=cfg.tensor_channels,
+        )
