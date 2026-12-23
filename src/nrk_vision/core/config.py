@@ -247,18 +247,18 @@ class WeatherProfileConfig(BaseModel):
 
 
 class IlluminationConfig(BaseModel):
-    """Stage 1 Day/Twilight/Night controller settings driven by RTC/GPS wall_ts."""
+    """Stage 1 Day/Twilight/Night controller settings driven by hardware RTC (UTC) and config."""
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    mode: Literal["rtc_schedule", "astronomical", "auto"] = "auto"
+    mode: Literal["rtc_schedule", "astronomical", "auto"] = "astronomical"
     utc_offset_hours: float = Field(default=0.0, ge=-12.0, le=14.0)
     day_start_hour: float = Field(default=6.5, ge=0.0, lt=24.0)
     day_end_hour: float = Field(default=19.5, ge=0.0, lt=24.0)
     twilight_margin_hours: float = Field(default=1.0, ge=0.0, le=4.0)
-    latitude_deg: float | None = Field(default=None, ge=-90.0, le=90.0)
-    longitude_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
+    latitude_deg: float = Field(default=47.8388, ge=-90.0, le=90.0)
+    longitude_deg: float = Field(default=35.1396, ge=-180.0, le=180.0)
     twilight_sun_elevation_deg: float = Field(default=-6.0, ge=-18.0, le=10.0)
     day_sun_elevation_deg: float = Field(default=0.0, ge=-10.0, le=20.0)
     sleep_rgb_at_night: bool = True

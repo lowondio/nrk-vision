@@ -144,13 +144,13 @@ rgb_pipeline:
   flank_medium_height_px: null
   illumination:
     enabled: true
-    mode: "auto"
+    mode: "astronomical"
     utc_offset_hours: 0.0
     day_start_hour: 6.5
     day_end_hour: 19.5
     twilight_margin_hours: 1.0
-    latitude_deg: null
-    longitude_deg: null
+    latitude_deg: 47.8388    # Zaporizhzhia default (static config; GPS ignored due to EW spoofing)
+    longitude_deg: 35.1396
     twilight_sun_elevation_deg: -6.0
     day_sun_elevation_deg: 0.0
     sleep_rgb_at_night: true

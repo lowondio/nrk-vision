@@ -61,7 +61,7 @@ class DetectionSource(str, Enum):
 
 
 class DaylightPhase(str, Enum):
-    """Illumination phase determined by the Stage 1 RTC/GPS daylight controller."""
+    """Illumination phase determined by the Stage 1 RTC daylight controller."""
 
     DAY = "DAY"
     TWILIGHT = "TWILIGHT"

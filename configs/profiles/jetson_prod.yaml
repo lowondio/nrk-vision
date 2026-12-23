@@ -36,5 +36,5 @@ rgb_pipeline:
   flanks_enabled: true
   illumination:
     enabled: true
-    mode: "auto"
+    mode: "astronomical"
     sleep_rgb_at_night: true

@@ -140,6 +140,9 @@ def test_rgb_pipeline_config_validation_and_rollback(tmp_path: Path) -> None:
     assert rolled_back is False
     assert backup_file.is_file()
     assert cfg.rgb_pipeline.tiling_mode is TilingMode.TWO_TILES_640
+    assert cfg.rgb_pipeline.illumination.mode == "astronomical"
+    assert cfg.rgb_pipeline.illumination.latitude_deg == pytest.approx(47.8388)
+    assert cfg.rgb_pipeline.illumination.longitude_deg == pytest.approx(35.1396)
 
     # Corrupt override YAML -> automatic rollback to last-known-good snapshot.
     bad_profile = tmp_path / "bad_profile.yaml"
@@ -154,7 +157,7 @@ def test_rgb_pipeline_config_validation_and_rollback(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Stage 1 Daylight Controller (RTC, Astronomical GPS, Brightness Hook, Sleep/Wake)
+# 2. Stage 1 Daylight Controller (RTC, Astronomical Config, EW Immunity, Brightness Hook)
 # ---------------------------------------------------------------------------
 
 
@@ -185,13 +188,38 @@ def test_daylight_controller_rtc_astronomical_and_brightness_hook() -> None:
     assert midnight_elev < -10.0
 
     astro_ctrl = DaylightController(
-        IlluminationConfig(mode="auto", latitude_deg=50.45, longitude_deg=30.52)
+        IlluminationConfig(mode="astronomical", latitude_deg=50.45, longitude_deg=30.52)
     )
     assert astro_ctrl.evaluate(_utc_ts(2026, 6, 21, 10, 0)).phase is DaylightPhase.DAY
     night_dec = astro_ctrl.evaluate(_utc_ts(2026, 6, 21, 22, 0))
     assert night_dec.phase is DaylightPhase.NIGHT
     assert night_dec.rgb_should_sleep is True
     assert night_dec.source == "astronomical"
+
+    # Default config uses Zaporizhzhia astronomical mode and tracks summer/winter seasons
+    default_ctrl = DaylightController()
+    assert default_ctrl.config.mode == "astronomical"
+    assert default_ctrl.config.latitude_deg == pytest.approx(47.8388)
+    assert default_ctrl.config.longitude_deg == pytest.approx(35.1396)
+
+    # 14:30 UTC (16:30 EET in winter / 17:30 EEST in summer) in Zaporizhzhia:
+    # Dec 23 -> NIGHT (sleep RGB), Jun 21 -> DAY (keep RGB active).
+    winter_1430 = default_ctrl.evaluate(_utc_ts(2026, 12, 23, 14, 30))
+    summer_1430 = default_ctrl.evaluate(_utc_ts(2026, 6, 21, 14, 30))
+    assert winter_1430.phase is DaylightPhase.NIGHT and winter_1430.rgb_should_sleep is True
+    assert summer_1430.phase is DaylightPhase.DAY and summer_1430.rgb_should_sleep is False
+
+    # EW / GPS spoofing immunity: frame metadata coordinates MUST be ignored.
+    spoofed_meta = {
+        "gps_lat": -33.8688,
+        "gps_lon": 151.2093,
+        "latitude_deg": 0.0,
+        "longitude_deg": -120.0,
+    }
+    clean_dec = default_ctrl.evaluate(_utc_ts(2026, 12, 23, 10, 0))
+    spoofed_dec = default_ctrl.evaluate(_utc_ts(2026, 12, 23, 10, 0), metadata=spoofed_meta)
+    assert clean_dec.phase is DaylightPhase.DAY
+    assert spoofed_dec == clean_dec
 
     # Reserved brightness hook override
     class _DarkCloudHook:

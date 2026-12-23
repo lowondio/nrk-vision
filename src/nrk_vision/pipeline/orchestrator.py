@@ -359,7 +359,7 @@ class PipelineOrchestrator:
         self._on_snapshot = on_snapshot
         self._max_latency_samples = max(1, max_latency_samples)
 
-        # Stage 1: Capture source (with RTC/GPS daylight controller wired from AppConfig)
+        # Stage 1: Capture source (with RTC daylight controller wired from AppConfig)
         self._owns_source = source is None
         self._source: BaseFrameSource = source or ReplayFrameSource.from_app_config(config)
 

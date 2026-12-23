@@ -1,4 +1,4 @@
-"""Stage 1 Day/Twilight/Night controller driven by RTC/GPS wall_ts with brightness hook."""
+"""Stage 1 Day/Twilight/Night controller driven by hardware RTC (UTC) and static coordinates."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class IlluminationHookProtocol(Protocol):
         base_phase: DaylightPhase,
         metadata: Mapping[str, Any] | None = None,
     ) -> DaylightPhase | None:
-        """Return a refined DaylightPhase or None to retain the RTC/GPS base phase."""
+        """Return a refined DaylightPhase or None to retain the base phase."""
         ...
 
 
@@ -39,7 +39,7 @@ class DaylightDecision:
     phase: DaylightPhase
     rgb_should_sleep: bool
     solar_elevation_deg: float | None = None
-    source: str = "rtc_schedule"
+    source: str = "astronomical"
 
 
 def compute_solar_elevation_deg(
@@ -49,8 +49,8 @@ def compute_solar_elevation_deg(
 ) -> float:
     """Compute approximate solar elevation angle in degrees using NOAA/Spencer equations.
 
-    Uses ``wall_ts`` (UTC POSIX timestamp from hardware RTC/GPS) deterministically
-    without external dependencies.
+    Uses ``wall_ts`` (UTC POSIX timestamp from hardware RTC) and static configured
+    coordinates deterministically without external dependencies or GPS input.
     """
     dt = datetime.fromtimestamp(wall_ts, tz=timezone.utc)
     day_of_year = dt.timetuple().tm_yday
@@ -125,33 +125,9 @@ class DaylightController:
         """Most recently evaluated DaylightPhase."""
         return self._last_phase
 
-    def _resolve_coordinates(
-        self,
-        metadata: Mapping[str, Any] | None,
-    ) -> tuple[float, float] | None:
-        lat: float | None = None
-        lon: float | None = None
-        if metadata is not None:
-            raw_lat = metadata.get("gps_lat", metadata.get("latitude_deg"))
-            raw_lon = metadata.get("gps_lon", metadata.get("longitude_deg"))
-            if (
-                isinstance(raw_lat, (int, float))
-                and not isinstance(raw_lat, bool)
-                and isinstance(raw_lon, (int, float))
-                and not isinstance(raw_lon, bool)
-            ):
-                lat = float(raw_lat)
-                lon = float(raw_lon)
-
-        if lat is None or lon is None:
-            lat = self._config.latitude_deg
-            lon = self._config.longitude_deg
-
-        if lat is None or lon is None:
-            return None
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            return None
-        return lat, lon
+    def _resolve_coordinates(self) -> tuple[float, float]:
+        """Return static coordinates strictly from config (GPS metadata ignored due to EW)."""
+        return self._config.latitude_deg, self._config.longitude_deg
 
     def _classify_rtc_schedule(self, wall_ts: float) -> DaylightPhase:
         cfg = self._config
@@ -204,14 +180,10 @@ class DaylightController:
                 source="disabled",
             )
 
-        coords = self._resolve_coordinates(metadata)
         solar_elev: float | None = None
-        use_astro = (
-            self._config.mode in ("astronomical", "auto")
-            and coords is not None
-        )
-        if use_astro and coords is not None:
-            phase, solar_elev = self._classify_astronomical(wall_ts, coords[0], coords[1])
+        if self._config.mode in ("astronomical", "auto"):
+            lat, lon = self._resolve_coordinates()
+            phase, solar_elev = self._classify_astronomical(wall_ts, lat, lon)
             source = "astronomical"
         else:
             phase = self._classify_rtc_schedule(wall_ts)
