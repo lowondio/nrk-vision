@@ -49,6 +49,14 @@ preprocess:
   max_stabilization_shift_px: 25.0
   critical_shake_px_threshold: 18.0
   phase_corr_min_response: 0.1
+  weather_classification_enabled: true          # general weather selection 
+  weather_forced_mode: null                     # manual weather selection by operator
+  weather_enabled_modes:                        
+    HIGH_WIND: true
+    DIRTY_LENS: false
+    PRECIPITATION: false
+    LOW_VISIBILITY: false
+    HEAT: false
   weather_hysteresis_frames: 3
   high_wind_shift_px_min: 4.0
   dirty_lens_laplacian_max: 15.0

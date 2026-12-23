@@ -92,6 +92,16 @@ class QueueConfig(BaseModel):
     tracking_to_preprocess_feedback: int = Field(default=1, ge=1, le=2)
 
 
+def _default_weather_enabled_modes() -> dict[WeatherMode, bool]:
+    return {
+        WeatherMode.HIGH_WIND: True,
+        WeatherMode.DIRTY_LENS: True,
+        WeatherMode.PRECIPITATION: True,
+        WeatherMode.LOW_VISIBILITY: True,
+        WeatherMode.HEAT: True,
+    }
+
+
 class PreprocessConfig(BaseModel):
     """Stage 2 preprocessing, sync, MOG2 gate, and ROI projection parameters."""
 
@@ -120,7 +130,12 @@ class PreprocessConfig(BaseModel):
     critical_shake_px_threshold: float = Field(default=18.0, gt=0.0)
     phase_corr_min_response: float = Field(default=0.1, ge=0.0, le=1.0)
 
-    # Weather classifier thresholds and hysteresis
+    # Weather classifier enable/disable controls, thresholds, and hysteresis
+    weather_classification_enabled: bool = True
+    weather_forced_mode: WeatherMode | None = None
+    weather_enabled_modes: dict[WeatherMode, bool] = Field(
+        default_factory=_default_weather_enabled_modes
+    )
     weather_hysteresis_frames: int = Field(default=3, ge=1)
     high_wind_shift_px_min: float = Field(default=4.0, gt=0.0)
     dirty_lens_laplacian_max: float = Field(default=15.0, ge=0.0)
@@ -154,6 +169,8 @@ class PreprocessConfig(BaseModel):
     def _validate_preprocess_bounds(self) -> PreprocessConfig:
         if self.agc_clamp_max <= self.agc_clamp_min:
             raise ValueError("agc_clamp_max must be strictly greater than agc_clamp_min.")
+        if self.weather_enabled_modes.get(WeatherMode.NORMAL) is False:
+            raise ValueError("WeatherMode.NORMAL cannot be disabled in weather_enabled_modes.")
         return self
 
 

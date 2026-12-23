@@ -9,8 +9,9 @@ import cv2
 import numpy as np
 import pytest
 import yaml
+from pydantic import ValidationError
 
-from nrk_vision.core.config import AppConfig, PreprocessConfig
+from nrk_vision.core.config import AppConfig, PreprocessConfig, load_config
 from nrk_vision.core.contracts import FramePacket, TrackFeedback
 from nrk_vision.core.enums import SensorStatus, WeatherMode
 from nrk_vision.stage2_preprocess import (
@@ -424,6 +425,176 @@ def test_weather_classifier_modes_and_hysteresis() -> None:
     for fid in range(20, 29):
         mode, _ = clf.classify(spotted_th, rgb_frame=crisp_rgb, frame_id=fid)
     assert mode is WeatherMode.DIRTY_LENS
+
+
+def test_weather_classifier_global_disable_always_returns_normal() -> None:
+    params = Stage2Params(
+        weather_classification_enabled=False,
+        weather_hysteresis_frames=1,
+    )
+    clf = WeatherClassifier(params=params, initial_mode=WeatherMode.HIGH_WIND)
+    assert clf.current_mode is WeatherMode.NORMAL
+    assert clf.enabled is False
+
+    heat_th = np.full((128, 160), 140, dtype=np.uint8)
+    fog_rgb = np.full((160, 240, 3), 185, dtype=np.uint8)
+
+    for fid in range(5):
+        mode, metrics = clf.classify(
+            heat_th,
+            rgb_frame=fog_rgb,
+            global_shift_px=12.0,
+            metadata={"ambient_temp_c": 42.0, "humidity_pct": 98.0},
+            frame_id=fid,
+        )
+        assert mode is WeatherMode.NORMAL
+        assert metrics.thermal_contrast_std == 0.0
+        assert metrics.sharpness_laplacian == 0.0
+        assert metrics.rgb_edge_density is None
+        assert metrics.global_shift_px == pytest.approx(12.0)
+
+
+def test_weather_classifier_selective_modes_high_wind_only() -> None:
+    cfg = PreprocessConfig(
+        weather_classification_enabled=True,
+        weather_enabled_modes={
+            WeatherMode.HIGH_WIND: True,
+            WeatherMode.DIRTY_LENS: False,
+            WeatherMode.PRECIPITATION: False,
+            WeatherMode.LOW_VISIBILITY: False,
+            WeatherMode.HEAT: False,
+        },
+        weather_hysteresis_frames=2,
+    )
+    params = Stage2Params.from_config(cfg)
+    clf = WeatherClassifier(params=params)
+    assert clf.enabled_modes == frozenset({WeatherMode.HIGH_WIND})
+
+    normal_th = _make_textured_frame(128, 160, seed=9)
+    crisp_rgb = _make_crisp_rgb(160, 240)
+    heat_th = np.full((128, 160), 140, dtype=np.uint8)
+    fog_rgb = np.full((160, 240, 3), 185, dtype=np.uint8)
+    blurred_th = cv2.GaussianBlur(normal_th, (21, 21), sigmaX=7.0)
+
+    # Disabled modes (HEAT, LOW_VISIBILITY, DIRTY_LENS, PRECIPITATION) must stay NORMAL
+    # and skip expensive image statistics when only HIGH_WIND is enabled.
+    for fid in range(4):
+        mode, metrics = clf.classify(
+            heat_th,
+            rgb_frame=fog_rgb,
+            metadata={"ambient_temp_c": 40.0, "humidity_pct": 97.0},
+            frame_id=fid,
+        )
+        assert mode is WeatherMode.NORMAL
+        assert metrics.thermal_contrast_std == 0.0
+        assert metrics.rgb_edge_density is None
+
+    for fid in range(4, 8):
+        mode, metrics = clf.classify(blurred_th, rgb_frame=crisp_rgb, frame_id=fid)
+        assert mode is WeatherMode.NORMAL
+        assert metrics.sharpness_laplacian == 0.0
+
+    # HIGH_WIND is enabled and activates after hysteresis=2 consecutive frames.
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=6.5, frame_id=10)
+    assert mode is WeatherMode.NORMAL
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=6.5, frame_id=11)
+    assert mode is WeatherMode.HIGH_WIND
+
+    # Disabling HIGH_WIND at runtime immediately resets active mode back to NORMAL.
+    clf.set_mode_enabled(WeatherMode.HIGH_WIND, False)
+    assert clf.current_mode is WeatherMode.NORMAL
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=9.0, frame_id=12)
+    assert mode is WeatherMode.NORMAL
+
+    with pytest.raises(ValueError, match="NORMAL"):
+        clf.set_mode_enabled(WeatherMode.NORMAL, False)
+
+
+def test_weather_config_default_yaml_and_profile_merge(tmp_path: Path) -> None:
+    default_yaml = Path(__file__).resolve().parents[1] / "configs" / "default.yaml"
+    cfg = load_config(default_yaml)
+
+    assert cfg.preprocess.weather_classification_enabled is True
+    assert cfg.preprocess.weather_forced_mode is None
+    assert cfg.preprocess.weather_enabled_modes[WeatherMode.HIGH_WIND] is True
+    assert cfg.preprocess.weather_enabled_modes[WeatherMode.DIRTY_LENS] is False
+    assert cfg.preprocess.weather_enabled_modes[WeatherMode.PRECIPITATION] is False
+    assert cfg.preprocess.weather_enabled_modes[WeatherMode.LOW_VISIBILITY] is False
+    assert cfg.preprocess.weather_enabled_modes[WeatherMode.HEAT] is False
+
+    # Partial profile override merges cleanly without losing other entries.
+    profile_path = tmp_path / "override.yaml"
+    profile_path.write_text(
+        yaml.safe_dump(
+            {
+                "preprocess": {
+                    "weather_forced_mode": "LOW_VISIBILITY",
+                    "weather_enabled_modes": {"HEAT": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    merged_cfg = load_config(default_yaml, profile_path=profile_path)
+    assert merged_cfg.preprocess.weather_forced_mode is WeatherMode.LOW_VISIBILITY
+    assert merged_cfg.preprocess.weather_enabled_modes[WeatherMode.HIGH_WIND] is True
+    assert merged_cfg.preprocess.weather_enabled_modes[WeatherMode.HEAT] is True
+    assert merged_cfg.preprocess.weather_enabled_modes[WeatherMode.PRECIPITATION] is False
+
+    with pytest.raises(ValidationError):
+        PreprocessConfig(weather_enabled_modes={WeatherMode.NORMAL: False})
+
+    with pytest.raises(ValidationError):
+        PreprocessConfig(weather_forced_mode="INVALID_WEATHER")  # type: ignore[arg-type]
+
+
+def test_weather_classifier_forced_mode_overrides_auto_and_runtime_toggle() -> None:
+    cfg = PreprocessConfig(
+        weather_classification_enabled=False,
+        weather_forced_mode=WeatherMode.HEAT,
+        weather_enabled_modes={
+            WeatherMode.HIGH_WIND: True,
+            WeatherMode.DIRTY_LENS: False,
+            WeatherMode.PRECIPITATION: False,
+            WeatherMode.LOW_VISIBILITY: False,
+            WeatherMode.HEAT: False,
+        },
+        weather_hysteresis_frames=2,
+    )
+    clf = WeatherClassifier(params=Stage2Params.from_config(cfg))
+    assert clf.forced_mode is WeatherMode.HEAT
+    assert clf.current_mode is WeatherMode.HEAT
+
+    normal_th = _make_textured_frame(128, 160, seed=13)
+    crisp_rgb = _make_crisp_rgb(160, 240)
+
+    # Forced mode wins even when auto-classification is disabled and HIGH_WIND shift is high.
+    mode, metrics = clf.classify(
+        normal_th,
+        rgb_frame=crisp_rgb,
+        global_shift_px=10.0,
+        frame_id=1,
+    )
+    assert mode is WeatherMode.HEAT
+    assert metrics.thermal_contrast_std == 0.0
+    assert metrics.rgb_edge_density is None
+
+    # Switching forced mode at runtime takes effect immediately without hysteresis.
+    clf.set_forced_mode(WeatherMode.LOW_VISIBILITY)
+    assert clf.forced_mode is WeatherMode.LOW_VISIBILITY
+    assert clf.current_mode is WeatherMode.LOW_VISIBILITY
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=10.0, frame_id=2)
+    assert mode is WeatherMode.LOW_VISIBILITY
+
+    # Releasing forced mode returns to NORMAL and resumes configured auto-classification.
+    clf.set_enabled(True)
+    clf.set_forced_mode(None)
+    assert clf.forced_mode is None
+    assert clf.current_mode is WeatherMode.NORMAL
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=8.0, frame_id=3)
+    assert mode is WeatherMode.NORMAL
+    mode, _ = clf.classify(normal_th, rgb_frame=crisp_rgb, global_shift_px=8.0, frame_id=4)
+    assert mode is WeatherMode.HIGH_WIND
 
 
 # ---------------------------------------------------------------------------

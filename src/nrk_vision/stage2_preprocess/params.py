@@ -9,6 +9,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nrk_vision.core.config import PreprocessConfig
+from nrk_vision.core.enums import WeatherMode
+
+_ALL_CLASSIFIABLE_WEATHER_MODES: frozenset[WeatherMode] = frozenset(
+    {
+        WeatherMode.HIGH_WIND,
+        WeatherMode.DIRTY_LENS,
+        WeatherMode.PRECIPITATION,
+        WeatherMode.LOW_VISIBILITY,
+        WeatherMode.HEAT,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +38,10 @@ class Stage2Params:
     critical_shake_px_threshold: float = 18.0
     phase_corr_min_response: float = 0.1
 
-    # Weather classifier thresholds and hysteresis
+    # Weather classifier enable/disable controls, thresholds, and hysteresis
+    weather_classification_enabled: bool = True
+    weather_forced_mode: WeatherMode | None = None
+    weather_enabled_modes: frozenset[WeatherMode] = _ALL_CLASSIFIABLE_WEATHER_MODES
     weather_hysteresis_frames: int = 3
     high_wind_shift_px_min: float = 4.0
     dirty_lens_laplacian_max: float = 15.0
@@ -59,7 +73,12 @@ class Stage2Params:
 
     @classmethod
     def from_config(cls, cfg: PreprocessConfig) -> Stage2Params:
-        """Build Stage2Params by transferring all 32 supplemental fields from PreprocessConfig."""
+        """Build Stage2Params by transferring all supplemental fields from PreprocessConfig."""
+        enabled_modes = frozenset(
+            mode
+            for mode, is_enabled in cfg.weather_enabled_modes.items()
+            if is_enabled and mode is not WeatherMode.NORMAL
+        )
         return cls(
             fire_pixel_threshold=cfg.fire_pixel_threshold,
             fire_area_ratio_threshold=cfg.fire_area_ratio_threshold,
@@ -69,6 +88,9 @@ class Stage2Params:
             max_stabilization_shift_px=cfg.max_stabilization_shift_px,
             critical_shake_px_threshold=cfg.critical_shake_px_threshold,
             phase_corr_min_response=cfg.phase_corr_min_response,
+            weather_classification_enabled=cfg.weather_classification_enabled,
+            weather_forced_mode=cfg.weather_forced_mode,
+            weather_enabled_modes=enabled_modes,
             weather_hysteresis_frames=cfg.weather_hysteresis_frames,
             high_wind_shift_px_min=cfg.high_wind_shift_px_min,
             dirty_lens_laplacian_max=cfg.dirty_lens_laplacian_max,

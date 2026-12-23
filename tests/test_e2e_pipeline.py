@@ -80,12 +80,12 @@ def _write_test_calibration(path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 1. Stage 2 Config Binding Guard (All 32 Fields)
+# 1. Stage 2 Config Binding Guard (All 35 Fields)
 # ---------------------------------------------------------------------------
 
 
-def test_stage2_params_from_config_transfers_all_32_fields(tmp_path: Path) -> None:
-    """Verify all 32 supplemental PreprocessConfig fields transfer into Stage2Params."""
+def test_stage2_params_from_config_transfers_all_35_fields(tmp_path: Path) -> None:
+    """Verify all 35 supplemental PreprocessConfig fields transfer into Stage2Params."""
     cal_file = _write_test_calibration(tmp_path / "calib.yaml")
 
     overrides: dict[str, Any] = {
@@ -97,6 +97,15 @@ def test_stage2_params_from_config_transfers_all_32_fields(tmp_path: Path) -> No
         "max_stabilization_shift_px": 30.0,
         "critical_shake_px_threshold": 22.0,
         "phase_corr_min_response": 0.25,
+        "weather_classification_enabled": False,
+        "weather_forced_mode": WeatherMode.HEAT,
+        "weather_enabled_modes": {
+            WeatherMode.HIGH_WIND: True,
+            WeatherMode.DIRTY_LENS: False,
+            WeatherMode.PRECIPITATION: False,
+            WeatherMode.LOW_VISIBILITY: False,
+            WeatherMode.HEAT: False,
+        },
         "weather_hysteresis_frames": 5,
         "high_wind_shift_px_min": 6.5,
         "dirty_lens_laplacian_max": 22.0,
@@ -124,7 +133,7 @@ def test_stage2_params_from_config_transfers_all_32_fields(tmp_path: Path) -> No
     }
 
     param_fields = dataclasses.fields(Stage2Params)
-    assert len(param_fields) == 32
+    assert len(param_fields) == 35
     assert set(overrides.keys()) == {f.name for f in param_fields}
 
     app_cfg = AppConfig(
@@ -138,6 +147,12 @@ def test_stage2_params_from_config_transfers_all_32_fields(tmp_path: Path) -> No
         name = field_info.name
         actual = getattr(bound_params, name)
         expected = getattr(app_cfg.preprocess, name)
+        if name == "weather_enabled_modes":
+            expected = frozenset(
+                mode
+                for mode, is_enabled in expected.items()
+                if is_enabled and mode is not WeatherMode.NORMAL
+            )
         default_val = getattr(default_params, name)
         assert actual == expected, f"Field {name!r} did not transfer from PreprocessConfig"
         assert actual != default_val, f"Override for {name!r} matched default; check test setup"
