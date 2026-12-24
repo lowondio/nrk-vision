@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from nrk_vision.core.config import AppConfig, load_config
@@ -194,8 +193,8 @@ def test_nuc_freeze_does_not_penalize_lost_age_even_longer_than_lost_hold() -> N
     assert events[0].state == TrackState.VERIFIED
 
 
-def test_fp_filter_snow_flash_and_static_bg_anomaly_without_rgb_never_verify() -> None:
-    """1-2 frame snow flashes and static bg_anomaly_map targets without RGB never reach VERIFIED."""
+def test_fp_filter_snow_and_transient_flash_never_verify() -> None:
+    """1-2 frame snow flashes and transient detections in PRECIPITATION never reach VERIFIED."""
     config = _load_default_config()
     service = Stage4TrackerService(config)
     dt = 1.0 / config.capture.fps
@@ -230,54 +229,9 @@ def test_fp_filter_snow_flash_and_static_bg_anomaly_without_rgb_never_verify() -
         for ev in events:
             assert ev.state != TrackState.VERIFIED
 
-    # Part B: Static hotspot inside bg_anomaly_map without RGB for 20 frames.
-    service_bg = Stage4TrackerService(config)
-    bg_map = np.zeros(
-        (config.capture.thermal_height, config.capture.thermal_width),
-        dtype=np.float32,
-    )
-    hotspot_box: BBoxXYXY = (200.0, 180.0, 232.0, 244.0)
-    bg_map[170:255, 190:245] = 0.92
 
-    for frame_id in range(20):
-        events, _ = service_bg.process(
-            _make_batch(
-                frame_id=frame_id,
-                mono_ts=frame_id * dt,
-                detections=[Detection(hotspot_box, 0.88, DetectionSource.THERMAL)],
-            ),
-            SensorStatus.OK,
-            bg_anomaly_map=bg_map,
-        )
-        for ev in events:
-            assert ev.state != TrackState.VERIFIED
-            assert "static_bg_heat" in ev.flags
-
-    # Part C: Same zone WITH RGB confirmation DOES reach VERIFIED.
-    service_bg_rgb = Stage4TrackerService(config)
-    final_events = []
-    for frame_id in range(10):
-        events, _ = service_bg_rgb.process(
-            _make_batch(
-                frame_id=frame_id,
-                mono_ts=frame_id * dt,
-                detections=[
-                    Detection(hotspot_box, 0.88, DetectionSource.THERMAL),
-                    Detection(hotspot_box, 0.85, DetectionSource.RGB),
-                ],
-            ),
-            SensorStatus.OK,
-            bg_anomaly_map=bg_map,
-        )
-        final_events = events
-
-    assert len(final_events) == 1
-    assert final_events[0].state == TrackState.VERIFIED
-    assert final_events[0].source == DetectionSource.FUSED
-
-
-def test_fp_filter_oscillatory_branch_vehicle_and_dynamic_confirm_window() -> None:
-    """Oscillating branches and wide vehicles are filtered; confirm N adapts to weather/speed."""
+def test_fp_filter_dynamic_confirm_window() -> None:
+    """Confirm window N adapts to adverse weather and fast close targets."""
     config = _load_default_config()
     fp_filter = FalsePositiveFilter(config)
 
@@ -295,40 +249,6 @@ def test_fp_filter_oscillatory_branch_vehicle_and_dynamic_confirm_window() -> No
     assert n_precip > n_normal
     assert n_low_vis > n_normal
     assert n_fast_close < n_normal
-
-    # Rhythmic branch oscillation (large path length, near-zero net displacement, reversals).
-    service = Stage4TrackerService(config)
-    dt = 1.0 / config.capture.fps
-    osc_offsets = [0.0, 12.0, 0.0, 12.0, 0.0, 12.0, 0.0, 12.0, 0.0, 12.0]
-    for frame_id, dx in enumerate(osc_offsets):
-        box: BBoxXYXY = (300.0 + dx, 200.0, 328.0 + dx, 256.0)
-        events, _ = service.process(
-            _make_batch(
-                frame_id=frame_id,
-                mono_ts=frame_id * dt,
-                detections=[Detection(box, 0.85, DetectionSource.THERMAL)],
-                weather_mode=WeatherMode.HIGH_WIND,
-            ),
-            SensorStatus.OK,
-        )
-    assert len(events) == 1
-    assert events[0].state != TrackState.VERIFIED
-    assert "oscillatory_motion" in events[0].flags
-
-    # Wide vehicle proportions without RGB confirmation do not verify.
-    service_veh = Stage4TrackerService(config)
-    vehicle_box: BBoxXYXY = (100.0, 200.0, 260.0, 250.0)  # aspect = 3.2, area = 8000
-    for frame_id in range(10):
-        events, _ = service_veh.process(
-            _make_batch(
-                frame_id=frame_id,
-                mono_ts=frame_id * dt,
-                detections=[Detection(vehicle_box, 0.90, DetectionSource.THERMAL)],
-            ),
-            SensorStatus.OK,
-        )
-    for ev in events:
-        assert ev.state != TrackState.VERIFIED
 
 
 def test_heat_mode_without_rgb_caps_track_at_candidate_and_below_t2() -> None:

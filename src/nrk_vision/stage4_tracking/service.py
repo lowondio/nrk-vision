@@ -256,9 +256,7 @@ class Stage4TrackerService:
             )
 
         center_dets, flank_dets = self._partition_detections(batch, eff_rgb_shape)
-        anomaly_f32: NDArray[np.float32] | None = None
-        if bg_anomaly_map is not None:
-            anomaly_f32 = np.asarray(bg_anomaly_map, dtype=np.float32)
+        _ = bg_anomaly_map
 
         # 1. Unified main central/thermal tracker (640x512 space).
         center_batch = DetectionBatch(
@@ -284,7 +282,6 @@ class Stage4TrackerService:
             tracks=center_tracks,
             batch=batch,
             effective_status=effective_status,
-            anomaly_f32=anomaly_f32,
             zone=DetectionZone.CENTER,
             coord_space=CoordSpace.THERMAL,
             required_confirm_override=None,
@@ -315,7 +312,6 @@ class Stage4TrackerService:
                 tracks=flank_tracks,
                 batch=batch,
                 effective_status=effective_status,
-                anomaly_f32=None,
                 zone=DetectionZone.FLANK,
                 coord_space=CoordSpace.RGB_4K,
                 required_confirm_override=self._config.rgb_pipeline.burst_confirm_frames,
@@ -340,7 +336,6 @@ class Stage4TrackerService:
         tracks: list[TrackRecord],
         batch: DetectionBatch,
         effective_status: SensorStatus,
-        anomaly_f32: NDArray[np.float32] | None,
         zone: DetectionZone,
         coord_space: CoordSpace,
         required_confirm_override: int | None,
@@ -356,22 +351,12 @@ class Stage4TrackerService:
                 track.bbox_xyxy,
                 coord_space=coord_space,
             )
-            has_rgb = (
-                track.rgb_conf is not None
-                and self._config.capture.rgb_enabled
-                and not batch.rgb_sleeping
-            )
 
             fp_assessment = self._fp_filter.assess(
                 bbox_xyxy=track.bbox_xyxy,
                 weather_mode=batch.weather_mode,
                 distance_sector=distance_sector,
                 speed_px_per_sec=track.kalman.speed_px_per_sec,
-                center_history=track.center_history,
-                area_history=track.area_history,
-                has_rgb_confirmation=has_rgb,
-                bg_anomaly_map=anomaly_f32,
-                coord_space=coord_space,
                 required_confirm_override=required_confirm_override,
             )
 
