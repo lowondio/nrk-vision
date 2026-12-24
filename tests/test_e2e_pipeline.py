@@ -543,3 +543,73 @@ def test_roi_adapter_and_debug_hud_headless_video(tmp_path: Path) -> None:
 
     assert recorded_path is not None and recorded_path.is_file()
     assert recorded_path.stat().st_size > 0
+
+
+def test_e2e_baked_in_stationary_target_holds_gate_open_until_track_closes(
+    tmp_path: Path,
+) -> None:
+    """Target stationary from frame 0 wakes on forced_wakeup, then stays TRACK_HOLD continuously."""
+    bg = _make_textured_thermal_bg(512, 640, seed=42)
+    static_with_person = bg.copy()
+    # Stationary warm person silhouette present from frame 0 (baked into initial MOG2 model,
+    # while staying below the hot-rock bg_anomaly_hot_threshold of 180).
+    static_with_person[210:270, 290:320] = 175
+
+    # 30 frames @ 10 FPS (3.0s): person present frames 0..17, then leaves on frames 18..29.
+    # Forced wakeup at 0.5s (frame 5) finds the person; TRACK_HOLD must keep detector running
+    # on frames 6..17 without waiting for another wakeup, reaching VERIFIED.
+    thermal_dir = tmp_path / "thermal_baked_in"
+    frames: list[FrameArray] = [static_with_person.copy() for _ in range(18)] + [
+        bg.copy() for _ in range(12)
+    ]
+    _write_png_sequence(thermal_dir, frames)
+
+    cfg = AppConfig(
+        capture=CaptureConfig(
+            fps=10.0,
+            rgb_enabled=False,
+            replay=ReplayConfig(
+                mode="deterministic",
+                thermal_source=str(thermal_dir),
+                rgb_source=None,
+            ),
+        ),
+        preprocess=PreprocessConfig(
+            forced_wakeup_sec=0.5,
+            mog2_min_motion_area_px=36,
+        ),
+        tracking=TrackingConfig(
+            confirm_frames_n=4,
+            lost_hold_sec=0.3,
+        ),
+        decision=DecisionConfig(storage_dir=str(tmp_path / "alerts")),
+    )
+
+    snapshots: list[TelemetrySnapshot] = []
+    with PipelineOrchestrator(
+        config=cfg,
+        thermal_detector=MockDetector(
+            source=DetectionSource.THERMAL,
+            brightness_threshold=170,
+            conf_threshold=0.25,
+        ),
+        notifier=ConsoleNotifier(),
+    ) as orch:
+        summary = orch.run_deterministic(on_snapshot=snapshots.append)
+
+    assert summary.frames_processed == 30
+    assert snapshots[5].gate_status == "WAKEUP"
+
+    # Frames 6..17 must stay continuously open via TRACK_HOLD despite zero MOG2 motion.
+    hold_statuses = [snapshots[i].gate_status for i in range(6, 18)]
+    assert all(status == "TRACK_HOLD" for status in hold_statuses), hold_statuses
+
+    # Track must reach VERIFIED well before a second forced_wakeup would ever have occurred.
+    assert any(
+        track.state is TrackState.VERIFIED
+        for snap in snapshots[6:18]
+        for track in snap.tracks
+    )
+
+    # Once the person leaves and the track expires, empty static frames return to SKIPPED.
+    assert any(snap.gate_status == "SKIPPED" for snap in snapshots[22:])

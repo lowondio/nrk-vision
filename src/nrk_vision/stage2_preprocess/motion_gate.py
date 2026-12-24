@@ -36,6 +36,7 @@ class MotionGateResult:
     fg_mask: FrameArray
     bg_anomaly_map: AnomalyMap
     masked_frame: FrameArray
+    active_track_hold: bool = False
 
 
 class MotionGate:
@@ -252,15 +253,19 @@ class MotionGate:
 
         motion_area_px = int(np.count_nonzero(fg_mask))
         motion_detected = motion_area_px >= self._config.mog2_min_motion_area_px
+        has_active_tracks = bool(feedback is not None and feedback.active_boxes_xyxy)
+        active_track_hold = (not motion_detected) and has_active_tracks
 
         if self._last_wakeup_ts is None:
             self._last_wakeup_ts = mono_ts
 
         elapsed_sec = mono_ts - self._last_wakeup_ts
-        forced_wakeup = (not motion_detected) and (
-            elapsed_sec >= self._config.forced_wakeup_sec - 1e-9
+        forced_wakeup = (
+            (not motion_detected)
+            and (not active_track_hold)
+            and (elapsed_sec >= self._config.forced_wakeup_sec - 1e-9)
         )
-        motion_triggered = motion_detected or forced_wakeup
+        motion_triggered = motion_detected or active_track_hold or forced_wakeup
 
         if motion_triggered:
             self._last_wakeup_ts = mono_ts
@@ -271,6 +276,12 @@ class MotionGate:
                     self._config.forced_wakeup_sec,
                     extra={"frame_id": frame_id},
                 )
+            elif active_track_hold:
+                logger.debug(
+                    "Gate held open by active thermal track(s) without MOG2 motion (tracks=%d)",
+                    len(feedback.active_boxes_xyxy) if feedback is not None else 0,
+                    extra={"frame_id": frame_id},
+                )
 
         return MotionGateResult(
             motion_triggered=motion_triggered,
@@ -279,4 +290,5 @@ class MotionGate:
             fg_mask=fg_mask,
             bg_anomaly_map=anomaly_map,
             masked_frame=masked_frame,
+            active_track_hold=active_track_hold,
         )

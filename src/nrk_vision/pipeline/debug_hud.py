@@ -49,6 +49,7 @@ _ALERT_LEVEL_COLORS: dict[AlertLevel, tuple[int, int, int]] = {
 
 _GATE_BADGE_COLORS: dict[str, tuple[int, int, int]] = {
     "OPEN": (50, 190, 70),
+    "TRACK_HOLD": (220, 175, 0),
     "WAKEUP": (0, 190, 240),
     "SKIPPED": (105, 112, 125),
     "NUC_FREEZE": (0, 120, 255),

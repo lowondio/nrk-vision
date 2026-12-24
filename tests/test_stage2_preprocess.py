@@ -147,6 +147,56 @@ def test_motion_gate_selective_freeze_preserves_stationary_target_for_over_50_fr
     assert unfrozen_target_px < 50
 
 
+def test_motion_gate_stays_open_for_active_thermal_track_without_mog2_motion() -> None:
+    config = PreprocessConfig(
+        mog2_history=30,
+        mog2_var_threshold=16.0,
+        mog2_min_motion_area_px=36,
+        forced_wakeup_sec=10.0,
+    )
+    gate = MotionGate(config=config)
+
+    # Person is already stationary on frame 0 and baked into the initial MOG2 background.
+    static_frame_with_person = np.full((128, 160), 60, dtype=np.uint8)
+    target_box = (60.0, 40.0, 84.0, 88.0)
+    static_frame_with_person[40:88, 60:84] = 205
+
+    gate.update(static_frame_with_person, mono_ts=0.0, frame_id=0)
+
+    # Before any track exists, the static baked-in scene keeps the gate closed.
+    res_idle = gate.update(static_frame_with_person, mono_ts=0.1, feedback=None, frame_id=1)
+    assert res_idle.motion_area_px == 0
+    assert res_idle.motion_triggered is False
+    assert res_idle.active_track_hold is False
+    assert res_idle.forced_wakeup is False
+
+    # Once a thermal track is active, the gate stays continuously open regardless of MOG2.
+    feedback = TrackFeedback(frame_id=1, active_boxes_xyxy=(target_box,))
+    for step in range(2, 12):
+        res_held = gate.update(
+            static_frame_with_person,
+            mono_ts=step * 0.1,
+            feedback=feedback,
+            frame_id=step,
+        )
+        assert res_held.motion_area_px == 0
+        assert res_held.motion_triggered is True
+        assert res_held.active_track_hold is True
+        assert res_held.forced_wakeup is False
+
+    # As soon as all tracks close, the gate immediately returns to energy-saving MOG2 gating.
+    empty_feedback = TrackFeedback(frame_id=12, active_boxes_xyxy=())
+    res_closed = gate.update(
+        static_frame_with_person,
+        mono_ts=1.2,
+        feedback=empty_feedback,
+        frame_id=12,
+    )
+    assert res_closed.motion_triggered is False
+    assert res_closed.active_track_hold is False
+    assert res_closed.forced_wakeup is False
+
+
 def test_motion_gate_static_hull_mask_and_bg_anomaly_map() -> None:
     config = PreprocessConfig(mog2_min_motion_area_px=20, forced_wakeup_sec=10.0)
     params = Stage2Params(

@@ -743,12 +743,15 @@ class PipelineOrchestrator:
         agc_res = self._preprocessor.last_agc_result
         mog2_mask = motion_res.fg_mask if motion_res is not None else None
         forced_wakeup = bool(motion_res.forced_wakeup) if motion_res is not None else False
+        active_track_hold = bool(motion_res.active_track_hold) if motion_res is not None else False
         record_only = self._preprocessor.last_record_only
 
         if record_only:
             gate_status = "RECORD_ONLY"
         elif forced_wakeup:
             gate_status = "WAKEUP"
+        elif active_track_hold:
+            gate_status = "TRACK_HOLD"
         elif pre.motion_triggered:
             gate_status = "OPEN"
         else:
